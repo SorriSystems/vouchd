@@ -1,0 +1,13 @@
+name = "vouchd"
+version = "0.3.0"
+defaultTargets = ["Vouch", "Vouch.HygieneCheck", "Examples", "vouchd"]
+
+[[lean_lib]]
+name = "Vouch"
+
+[[lean_lib]]
+name = "Examples"
+
+[[lean_exe]]
+name = "vouchd"
+root = "Main"

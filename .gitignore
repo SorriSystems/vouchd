@@ -1,0 +1,13 @@
+# Lean 4 / Lake build output
+.lake/
+build/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local private notes
+GEMINI.md
+.agents/
