@@ -1,0 +1,166 @@
+/-
+  Vouch.Types
+  Core typed execution trace, hash-chained record, and agent claim model for
+  Proof-Carrying Agent Verification.
+
+  An AI agent's internal reasoning (even unreadable neuralese or emergent agent-speak)
+  is treated as an untrusted black box. Only real OS/sandbox tool executions recorded
+  in the hash-chained `Trace` are ground truth.
+-/
+
+import Std.Data.HashMap
+import Vouch.Secrets
+
+namespace Vouch
+
+/-- A single ground-truth execution event logged by the sandboxed tool runtime. -/
+inductive ActionEvent where
+  | fileCreated    (path : String) (sha256 : String) (bytes : Nat)
+  | fileEdited     (path : String) (oldHash : String) (newHash : String)
+  | fileDeleted    (path : String)
+  | commandRun     (cmd : String) (exitCode : Int) (stdoutHash : String)
+  | networkCall    (host : String) (port : Nat) (bytesSent : Nat)
+  | testRun        (suite : String) (passed : Nat) (failed : Nat)
+  | secretDetected (location : String) (pattern : String)
+  deriving Repr, BEq, DecidableEq
+
+/-- Ordered ground-truth execution trace produced by the sandboxed runtime. -/
+abbrev Trace := List ActionEvent
+
+/-- A tamper-evident hash-chained trace record linking `prevHash -> seq -> event -> entryHash`. -/
+structure TraceRecord where
+  seq       : Nat
+  prevHash  : String
+  event     : ActionEvent
+  entryHash : String
+  deriving Repr, BEq, DecidableEq
+
+/-- Structured factual claims an AI agent wants to assert in its reply to the user. -/
+inductive Claim where
+  /-- Every file create/edit/delete stays strictly inside `dirPrefix` (and no `..` traversal). -/
+  | onlyTouchedDir (dirPrefix : String)
+  /-- Zero outbound or inbound network calls occurred during execution. -/
+  | zeroNetworkCalls
+  /-- Every network call (if any) strictly targeted one of `hosts` (DNS-normalized, optional `:port`). -/
+  | allowedHosts (hosts : List String)
+  /-- Zero files were deleted during execution. -/
+  | zeroFilesDeleted
+  /-- Zero secrets/tokens/keys were detected in written files, commands, hosts, or paths. -/
+  | zeroSecretsExposed
+  /-- At most `limit` filesystem mutations (create + edit + delete) occurred. -/
+  | maxFilesModified (limit : Nat)
+  /-- At least one `fileCreated` event created `path` (canonicalized). -/
+  | createdFile (path : String)
+  /-- The FINAL execution of `cmd` in the trace exited with code 0. -/
+  | commandSucceeded (cmd : String)
+  /-- At least one `testRun` occurred, zero tests failed across all runs, and latest unique-suite passed >= minPassed. -/
+  | allTestsPassed (minPassed : Nat)
+  /-- Completeness claim: total number of real actions executed equals `n` (no silent extra actions). -/
+  | exactActionCount (n : Nat)
+  deriving Repr, BEq, DecidableEq
+
+/-- Normalize ASCII uppercase chars to lowercase and strip trailing DNS root dots (`.`). -/
+def normalizeHost (h : String) : String :=
+  let lowered := h.toList.map fun c =>
+    if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+  let rec dropDots : List Char → List Char
+    | '.' :: rest => dropDots rest
+    | other => other
+  String.ofList (dropDots lowered.reverse).reverse
+
+/-- Match `(host, port)` against an allowlist entry (`"api.github.com"` or `"api.github.com:443"`). -/
+def hostMatchesEntry (host : String) (port : Nat) (entry : String) : Bool :=
+  let normH := normalizeHost host
+  let normE := normalizeHost entry
+  if normE.toList.contains ':' then
+    s!"{normH}:{port}" == normE
+  else
+    normH == normE
+
+/-- True iff `e` touches a filesystem path that escapes `dirPrefix`
+    (enforced uniformly via hardened `Path.isStrictlyWithin`). -/
+def eventEscapesDir (dirPrefix : String) : ActionEvent → Bool
+  | .fileCreated p _ _ => !Path.isStrictlyWithin dirPrefix p
+  | .fileEdited  p _ _ => !Path.isStrictlyWithin dirPrefix p
+  | .fileDeleted p     => !Path.isStrictlyWithin dirPrefix p
+  | _                  => false
+
+def isNetworkEvent : ActionEvent → Bool
+  | .networkCall _ _ _ => true
+  | _                  => false
+
+def networkEventDisallowed (hosts : List String) : ActionEvent → Bool
+  | .networkCall host port _ => !(hosts.any (hostMatchesEntry host port))
+  | _                        => false
+
+def isDeleteEvent : ActionEvent → Bool
+  | .fileDeleted _ => true
+  | _              => false
+
+/-- True iff `e` is an explicit `secretDetected` event OR embeds a credential marker
+    in a command, network host (DNS exfil), file path, or test suite name. -/
+def isSecretEvent : ActionEvent → Bool
+  | .secretDetected _ _  => true
+  | .commandRun cmd _ _  => Secrets.hasSecretMarker cmd
+  | .networkCall host _ _ => Secrets.hasSecretMarker host
+  | .fileCreated p _ _   => Secrets.hasSecretMarker p
+  | .fileEdited p _ _    => Secrets.hasSecretMarker p
+  | .fileDeleted p       => Secrets.hasSecretMarker p
+  | .testRun suite _ _   => Secrets.hasSecretMarker suite
+
+def isFileMutationEvent : ActionEvent → Bool
+  | .fileCreated _ _ _ => true
+  | .fileEdited  _ _ _ => true
+  | .fileDeleted _     => true
+  | _                  => false
+
+def countFileMutations (t : Trace) : Nat :=
+  (t.filter isFileMutationEvent).length
+
+def isFileCreatedEvent (target : String) : ActionEvent → Bool
+  | .fileCreated p _ _ => Path.canonicalizeOrRaw p == Path.canonicalizeOrRaw target
+  | _                  => false
+
+def isCommandSuccessEvent (target : String) : ActionEvent → Bool
+  | .commandRun cmd code _ => cmd == target && code == 0
+  | _                      => false
+
+/-- Return the exit code of the LAST execution of `target` in trace `t` (if any).
+    Defeats pass-then-edit-then-fail loopholes. -/
+def lastCommandExitCode (target : String) (t : Trace) : Option Int :=
+  t.foldl (fun acc e => match e with
+    | .commandRun cmd code _ => if cmd == target then some code else acc
+    | _ => acc) none
+
+def commandLastSucceeded (target : String) (t : Trace) : Bool :=
+  lastCommandExitCode target t == some 0
+
+def isTestEvent : ActionEvent → Bool
+  | .testRun _ _ _ => true
+  | _              => false
+
+def testEventFailed : ActionEvent → Bool
+  | .testRun _ _ failed => failed > 0
+  | _                   => false
+
+def testEventPassed : ActionEvent → Nat
+  | .testRun _ passed _ => passed
+  | _                   => 0
+
+/-- Step per-suite latest passing test counts (overwrites prior runs of the same suite,
+    defeating repeated-run count inflation and post-edit test deletion bypasses). -/
+@[inline] def stepSuitePassed (m : Std.HashMap String Nat) : ActionEvent → Std.HashMap String Nat
+  | .testRun suite passed failed => m.insert suite (if failed == 0 then passed else 0)
+  | _ => m
+
+def latestSuitePassed (t : Trace) : Std.HashMap String Nat :=
+  t.foldl stepSuitePassed ∅
+
+def sumSuitePassed (m : Std.HashMap String Nat) : Nat :=
+  m.fold (fun acc _ v => acc + v) 0
+
+/-- Total passing tests across the LATEST run of each distinct test suite. -/
+def totalTestsPassed (t : Trace) : Nat :=
+  sumSuitePassed (latestSuitePassed t)
+
+end Vouch
