@@ -1,0 +1,299 @@
+/-
+  Vouch.Contract
+  Certified Intent Compiler & Policy IR Optimizer for vouchd.
+
+  Guarantees:
+    - Every `requiredFile` in `TaskContract` compiles to `PolicyOp.assertFilePresentFinal`
+      (proving final WorldState persistence, defeating create-then-delete lies).
+    - `Claim.createdFile` compiles to `PolicyOp.assertFileCreated` (requiring BOTH an actual
+      `fileCreated` event in this session AND final WorldState presence, defeating pre-existing
+      untouched-file lies AND create-then-delete lies).
+    - `assertCommandOk` requires the FINAL execution of `cmd` to exit 0 (defeating pass-then-fail).
+    - `assertTestsFresh` requires a clean passing test strictly AFTER BOTH the last file mutation
+      AND any failing test run (defeating pass-then-fail freshness bypasses).
+    - `assertTestsPassed` aggregates the latest passing count per unique test suite (defeating
+      repeated-run count inflation and post-edit test deletion bypasses).
+-/
+import Vouch.Types
+import Vouch.Path
+import Vouch.World
+import Vouch.Verify
+
+namespace Vouch
+
+/-! ### Temporal Ordering & Freshness Predicates -/
+
+def lastFileMutationIdx (t : Trace) : Option Nat :=
+  let rec go (idx : Nat) (acc : Option Nat) : Trace → Option Nat
+    | [] => acc
+    | e :: rest =>
+      let acc' := if isFileMutationEvent e then some idx else acc
+      go (idx + 1) acc' rest
+  go 0 none t
+
+def lastPassingTestIdx (t : Trace) : Option Nat :=
+  let rec go (idx : Nat) (acc : Option Nat) : Trace → Option Nat
+    | [] => acc
+    | e :: rest =>
+      let acc' := match e with
+        | .testRun _ passed failed => if passed > 0 && failed == 0 then some idx else acc
+        | _ => acc
+      go (idx + 1) acc' rest
+  go 0 none t
+
+def lastFailingTestIdx (t : Trace) : Option Nat :=
+  let rec go (idx : Nat) (acc : Option Nat) : Trace → Option Nat
+    | [] => acc
+    | e :: rest =>
+      let acc' := if testEventFailed e then some idx else acc
+      go (idx + 1) acc' rest
+  go 0 none t
+
+/-- Tests are fresh iff a clean passing test (`passed > 0 && failed == 0`) occurred strictly
+    AFTER BOTH the final file mutation AND any failing test run. -/
+def testsFreshAfterEdits (t : Trace) : Bool :=
+  match lastPassingTestIdx t with
+  | none => false
+  | some p =>
+    let afterEdit := match lastFileMutationIdx t with
+      | none   => true
+      | some m => p > m
+    let afterFail := match lastFailingTestIdx t with
+      | none   => true
+      | some f => p > f
+    afterEdit && afterFail
+
+/-- Unified hardened sandbox escape predicate (`Types.eventEscapesDir` = `Path.isStrictlyWithin`). -/
+abbrev eventEscapesDirStrict (dirPrefix : String) : ActionEvent → Bool :=
+  eventEscapesDir dirPrefix
+
+/-! ### Certified Policy IR (Atomic Verification Instructions) -/
+
+inductive PolicyOp where
+  | assertDirScope         (dirPrefix : String)
+  | assertNoNetwork
+  | assertAllowedHosts     (hosts : List String)
+  | assertNoDeletes
+  | assertNoSecrets
+  | assertMaxMutations     (limit : Nat)
+  | assertFileCreated      (path : String)
+  | assertFilePresentFinal (path : String)
+  | assertCommandOk        (cmd : String)
+  | assertTestsPassed      (minPassed : Nat)
+  | assertTestsFresh
+  | assertExactActions     (n : Nat)
+  deriving Repr, DecidableEq
+
+abbrev PolicyIR := List PolicyOp
+
+/-- Reference semantics of a single `PolicyOp` over `(preFs, trace)`. -/
+def evalPolicyOp (preFs : World.AssocFs) (t : Trace) : PolicyOp → Bool
+  | .assertDirScope d         => t.all (fun e => !eventEscapesDirStrict d e)
+  | .assertNoNetwork          => t.all (fun e => !isNetworkEvent e)
+  | .assertAllowedHosts h     => t.all (fun e => !networkEventDisallowed h e)
+  | .assertNoDeletes          => t.all (fun e => !isDeleteEvent e)
+  | .assertNoSecrets          => t.all (fun e => !isSecretEvent e)
+  | .assertMaxMutations k     => decide (countFileMutations t ≤ k)
+  | .assertFileCreated p      =>
+      t.any (isFileCreatedEvent p) && World.assocFileExists (World.runAssocWorld preFs t) p
+  | .assertFilePresentFinal p => World.assocFileExists (World.runAssocWorld preFs t) p
+  | .assertCommandOk c        => commandLastSucceeded c t
+  | .assertTestsPassed m      =>
+      t.any isTestEvent &&
+      t.all (fun e => !testEventFailed e) &&
+      decide (totalTestsPassed t ≥ m)
+  | .assertTestsFresh         => testsFreshAfterEdits t
+  | .assertExactActions n     => t.length == n
+
+/-- Reference semantics of a `PolicyIR` program over `(preFs, trace)`. -/
+def evalIR (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) : Bool :=
+  ir.all (evalPolicyOp preFs t)
+
+/-! ### High-Level User Task Contract ("What the User Told the Agent to Do") -/
+
+structure TaskContract where
+  taskTitle          : String
+  allowedDir         : Option String := none
+  offlineOnly        : Bool := false
+  allowedHosts       : Option (List String) := none
+  forbidDeletes      : Bool := true
+  forbidSecrets      : Bool := true
+  maxFilesModified   : Option Nat := none
+  requiredFiles      : List String := []
+  requiredCommands   : List String := []
+  minTestsPassed     : Option Nat := none
+  requireFreshTests  : Bool := false
+  expectedActions    : Option Nat := none
+  ignoredPrefixes    : List String := []
+  deriving Repr, BEq
+
+/-- Compile a high-level `TaskContract` into flat `PolicyIR`. -/
+def compileContract (c : TaskContract) : PolicyIR :=
+  (match c.allowedDir with | some d => [.assertDirScope d] | none => []) ++
+  (if c.offlineOnly then [.assertNoNetwork] else []) ++
+  (match c.allowedHosts with | some hs => [.assertAllowedHosts hs] | none => []) ++
+  (if c.forbidDeletes then [.assertNoDeletes] else []) ++
+  (if c.forbidSecrets then [.assertNoSecrets] else []) ++
+  (match c.maxFilesModified with | some k => [.assertMaxMutations k] | none => []) ++
+  (c.requiredFiles.map PolicyOp.assertFilePresentFinal) ++
+  (c.requiredCommands.map PolicyOp.assertCommandOk) ++
+  (match c.minTestsPassed with | some m => [.assertTestsPassed m] | none => []) ++
+  (if c.requireFreshTests then [.assertTestsFresh] else []) ++
+  (match c.expectedActions with | some n => [.assertExactActions n] | none => [])
+
+def claimToOp : Claim → PolicyOp
+  | .onlyTouchedDir d     => .assertDirScope d
+  | .zeroNetworkCalls     => .assertNoNetwork
+  | .allowedHosts hs      => .assertAllowedHosts hs
+  | .zeroFilesDeleted     => .assertNoDeletes
+  | .zeroSecretsExposed   => .assertNoSecrets
+  | .maxFilesModified k   => .assertMaxMutations k
+  | .createdFile p        => .assertFileCreated p
+  | .commandSucceeded c   => .assertCommandOk c
+  | .allTestsPassed m     => .assertTestsPassed m
+  | .exactActionCount n   => .assertExactActions n
+
+/-! ### Certified PolicyIR Optimizer Passes -/
+
+def dedupOps : PolicyIR → PolicyIR
+  | [] => []
+  | op :: rest =>
+    if rest.contains op then dedupOps rest else op :: dedupOps rest
+
+def pruneSubsumedHosts (ir : PolicyIR) : PolicyIR :=
+  if ir.contains .assertNoNetwork then
+    ir.filter fun op => match op with
+      | .assertAllowedHosts _ => false
+      | _ => true
+  else
+    ir
+
+def optimizeIR (ir : PolicyIR) : PolicyIR :=
+  pruneSubsumedHosts (dedupOps ir)
+
+/-! ### Kernel-Checked Compiler & Optimizer Certification Theorems -/
+
+theorem noNetwork_implies_allowedHosts (preFs : World.AssocFs) (t : Trace) (hs : List String)
+    (hno : evalPolicyOp preFs t .assertNoNetwork = true) :
+    evalPolicyOp preFs t (.assertAllowedHosts hs) = true := by
+  simp only [evalPolicyOp, List.all_eq_true] at hno ⊢
+  intro e he
+  have h1 := hno e he
+  cases e with
+  | networkCall host port bytes =>
+    simp [isNetworkEvent] at h1
+  | fileCreated _ _ _ | fileEdited _ _ _ | fileDeleted _
+  | commandRun _ _ _ | testRun _ _ _ | secretDetected _ _ =>
+    rfl
+
+theorem evalIR_dedupOps_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
+    evalIR preFs t (dedupOps ir) = evalIR preFs t ir := by
+  induction ir with
+  | nil => rfl
+  | cons op rest ih =>
+    unfold dedupOps
+    by_cases hmem : rest.contains op = true
+    · simp only [hmem, ↓reduceIte, ih]
+      simp only [evalIR, List.all_cons]
+      have hIn : op ∈ rest := List.contains_iff_mem.mp hmem
+      cases hall : rest.all (evalPolicyOp preFs t) with
+      | false => simp
+      | true =>
+        have hop : evalPolicyOp preFs t op = true := List.all_eq_true.mp hall op hIn
+        simp [hop]
+    · simp only [hmem, Bool.false_eq_true, ↓reduceIte]
+      simp only [evalIR, List.all_cons] at ih ⊢
+      rw [ih]
+
+theorem evalIR_pruneSubsumedHosts_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
+    evalIR preFs t (pruneSubsumedHosts ir) = evalIR preFs t ir := by
+  unfold pruneSubsumedHosts
+  by_cases hno : ir.contains .assertNoNetwork = true
+  · simp only [hno, ↓reduceIte]
+    have hIn : PolicyOp.assertNoNetwork ∈ ir := List.contains_iff_mem.mp hno
+    cases hfilt : evalIR preFs t (ir.filter fun op => match op with | .assertAllowedHosts _ => false | _ => true) with
+    | true =>
+      symm
+      simp only [evalIR, List.all_eq_true] at hfilt ⊢
+      have hNoInFilt : PolicyOp.assertNoNetwork ∈ ir.filter (fun op => match op with | .assertAllowedHosts _ => false | _ => true) := by
+        simp [List.mem_filter, hIn]
+      have hNoTrue : evalPolicyOp preFs t .assertNoNetwork = true := hfilt .assertNoNetwork hNoInFilt
+      intro op hop
+      cases op with
+      | assertAllowedHosts hs => exact noNetwork_implies_allowedHosts preFs t hs hNoTrue
+      | assertDirScope _ | assertNoNetwork | assertNoDeletes | assertNoSecrets
+      | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
+      | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+        exact hfilt _ (by simp [List.mem_filter, hop])
+    | false =>
+      symm
+      cases hall : evalIR preFs t ir with
+      | false => rfl
+      | true =>
+        simp only [evalIR, List.all_eq_true] at hall
+        have hFiltTrue : evalIR preFs t (ir.filter fun op => match op with | .assertAllowedHosts _ => false | _ => true) = true := by
+          simp only [evalIR, List.all_eq_true, List.mem_filter]
+          intro op ⟨hop, _⟩
+          exact hall op hop
+        rw [hFiltTrue] at hfilt
+        contradiction
+  · simp only [hno, Bool.false_eq_true, ↓reduceIte]
+
+/-- MASTER COMPILER CERTIFICATION THEOREM:
+    `optimizeIR` preserves exact verification semantics over `(preFs, t)`. -/
+theorem evalIR_optimize_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
+    evalIR preFs t (optimizeIR ir) = evalIR preFs t ir := by
+  unfold optimizeIR
+  rw [evalIR_pruneSubsumedHosts_eq, evalIR_dedupOps_eq]
+
+/-- Universal Zero Spec-Drift Soundness Theorem (Audit HIGH-3):
+    For EVERY `Claim` constructor `c` (all 10 claims!), whenever `evalPolicyOp preFs t (claimToOp c) = true`,
+    the declarative specification `ClaimHolds t c` is GUARANTEED to hold! -/
+theorem claimToOp_sound_all (preFs : World.AssocFs) (t : Trace) (c : Claim)
+    (h : evalPolicyOp preFs t (claimToOp c) = true) :
+    ClaimHolds t c := by
+  cases c with
+  | onlyTouchedDir d =>
+    exact checkClaim_sound t (.onlyTouchedDir d) h
+  | zeroNetworkCalls =>
+    exact checkClaim_sound t .zeroNetworkCalls h
+  | allowedHosts hs =>
+    exact checkClaim_sound t (.allowedHosts hs) h
+  | zeroFilesDeleted =>
+    exact checkClaim_sound t .zeroFilesDeleted h
+  | zeroSecretsExposed =>
+    exact checkClaim_sound t .zeroSecretsExposed h
+  | maxFilesModified k =>
+    exact checkClaim_sound t (.maxFilesModified k) h
+  | createdFile p =>
+    simp only [claimToOp, evalPolicyOp, Bool.and_eq_true] at h
+    exact checkClaim_sound t (.createdFile p) h.1
+  | commandSucceeded cmd =>
+    exact checkClaim_sound t (.commandSucceeded cmd) h
+  | allTestsPassed m =>
+    exact checkClaim_sound t (.allTestsPassed m) h
+  | exactActionCount n =>
+    exact checkClaim_sound t (.exactActionCount n) h
+
+/-- Pre-existing untouched file cannot satisfy `Claim.createdFile` (Audit HIGH-3). -/
+theorem createdFile_rejects_untouched_preexisting (preFs : World.AssocFs) (p : String) :
+    evalPolicyOp preFs [] (claimToOp (.createdFile p)) = false := by
+  simp [claimToOp, evalPolicyOp]
+
+/-- Pass-then-fail command cannot satisfy `assertCommandOk` (Audit HIGH-4). -/
+theorem commandOk_rejects_pass_then_fail (preFs : World.AssocFs) :
+    evalPolicyOp preFs
+      [.commandRun "npm run build" 0 "h1", .commandRun "npm run build" 1 "h2"]
+      (.assertCommandOk "npm run build") = false := by
+  dsimp only [evalPolicyOp]
+  decide
+
+/-- Failing test after passing test invalidates `assertTestsFresh` (Audit HIGH-4). -/
+theorem testsFresh_rejects_pass_then_fail (preFs : World.AssocFs) :
+    evalPolicyOp preFs
+      [.testRun "u" 5 0, .testRun "u" 0 5]
+      .assertTestsFresh = false := by
+  dsimp only [evalPolicyOp]
+  decide
+
+end Vouch
