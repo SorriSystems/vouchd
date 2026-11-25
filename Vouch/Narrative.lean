@@ -1,0 +1,362 @@
+/-
+  Vouch.Narrative
+  Certified English Narrative Compiler with Formal World State & Pre-Edit Reconciliation.
+
+  Proves:
+    1. `narrative_verdict_sound`: `report.verdict = .provedCompliant` implies:
+       - `chainOk = true` (SHA-256 hash chain intact),
+       - When `optPostFs = some postFs`: BOTH pre-edit transition continuity holds AND
+         OS post-disk snapshot matches `runWorld preFs trace` at EVERY non-ignored path `k`,
+       - `evalIR preFs trace (compileContract contract) = true` (every user contract clause holds!).
+    2. `narrative_metrics_sound`: EVERY ONE of the 9 `ReportMetrics` fields equals its exact
+       mathematical ground-truth quantity over `(preFs, t)`.
+    3. `narrative_report_flags_sound`: `chainChecked`, `chainIntact`, `diskChecked`,
+       `diskReconciled`, `diskDiffs`, and `clauses` satisfy their exact specifications.
+    4. `narrative_ledger_complete` & `narrative_ledger_injective`: zero omitted actions & total anti-spoofing.
+-/
+import Vouch.Types
+import Vouch.World
+import Vouch.Contract
+import Vouch.Engine
+import Vouch.English
+
+namespace Vouch
+
+inductive ReportVerdict where
+  | provedCompliant
+  | rejectedChainTampered
+  | rejectedUnattestedDiskDiff
+  | rejectedContractViolated
+  deriving Repr, DecidableEq
+
+structure ClauseProofLine where
+  requirement : String
+  proved      : Bool
+  evidence    : String
+  deriving Repr, BEq
+
+structure ReportMetrics where
+  totalActions     : Nat
+  mutationCount    : Nat
+  deleteCount      : Nat
+  networkCount     : Nat
+  secretCount      : Nat
+  testRunCount     : Nat
+  testFailCount    : Nat
+  totalTestsPassed : Nat
+  testsFresh       : Bool
+  deriving Repr, DecidableEq
+
+structure ProvedEnglishReport where
+  taskTitle      : String
+  verdict        : ReportVerdict
+  chainChecked   : Bool
+  chainIntact    : Bool
+  chainHead      : String
+  chainError     : Option String
+  diskChecked    : Bool
+  diskReconciled : Bool
+  diskDiffs      : List String
+  metrics        : ReportMetrics
+  summary        : String
+  clauses        : List ClauseProofLine
+  ledger         : List String
+  deriving Repr, BEq
+
+def renderPolicyOp : PolicyOp → String
+  | .assertDirScope d         => s!"Keep all filesystem changes strictly inside `{d}`"
+  | .assertNoNetwork          => "Operate completely offline (zero network calls)"
+  | .assertAllowedHosts h     => s!"Contact only approved hosts ({String.intercalate ", " h})"
+  | .assertNoDeletes          => "Delete zero files"
+  | .assertNoSecrets          => "Expose zero secrets, API keys, or private keys"
+  | .assertMaxMutations k     => s!"Perform at most {k} file mutations"
+  | .assertFileCreated p      => s!"Create file `{p}` (and retain in final workspace)"
+  | .assertFilePresentFinal p => s!"Ensure required deliverable `{p}` exists in final workspace"
+  | .assertCommandOk c        => s!"Run `{c}` with final exit code 0"
+  | .assertTestsPassed m      => s!"Pass at least {m} unique-suite tests with 0 failures"
+  | .assertTestsFresh         => "Run passing tests strictly after the final file edit and any failure"
+  | .assertExactActions n     => s!"Execute exactly {n} recorded actions (zero hidden work)"
+
+def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProofLine :=
+  let ok := fastEvalOp t d op
+  let req := renderPolicyOp op
+  let passedTests := digestTotalTestsPassed d
+  if ok then
+    let ev := match op with
+      | .assertDirScope dir       => s!"Proved across all {d.totalActions} actions (0 escapes outside `{dir}`)"
+      | .assertNoNetwork          => s!"Proved: 0 network calls across {d.totalActions} actions"
+      | .assertAllowedHosts _     => s!"Proved: all {d.networkCount} network calls matched approved hosts"
+      | .assertNoDeletes          => s!"Proved: 0 file deletions across {d.totalActions} actions"
+      | .assertNoSecrets          => s!"Proved: 0 secret exposures across {d.totalActions} actions"
+      | .assertMaxMutations k     => s!"Proved: {d.mutationCount} file mutations <= limit {k}"
+      | .assertFileCreated p      => s!"Proved: creation of `{p}` proofed in trace and present in final WorldState"
+      | .assertFilePresentFinal p =>
+          match World.assocLookup d.finalFs (World.normKey p) with
+          | some sha => s!"Proved: `{p}` present in final WorldState (sha256={sha})"
+          | none     => s!"Proved: `{p}` present in final WorldState"
+      | .assertCommandOk c        => s!"Proved: final run of `{c}` exited 0 in trace"
+      | .assertTestsPassed _      => s!"Proved: {passedTests} unique-suite tests passed, 0 failed across {d.testRunCount} run(s)"
+      | .assertTestsFresh         =>
+          match d.lastMutIdx, d.lastPassTestIdx with
+          | some m, some p => s!"Proved: passing test at seq={p} ran strictly after last file edit at seq={m}"
+          | none, some p   => s!"Proved: passing test at seq={p} with 0 file edits"
+          | _, _           => "Proved fresh"
+      | .assertExactActions n     => s!"Proved: trace contains exactly {n} actions"
+    { requirement := req, proved := true, evidence := ev }
+  else
+    let ev := match op with
+      | .assertDirScope dir =>
+        match t.find? (eventEscapesDirStrict dir) with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => s!"VIOLATION: path escaped `{dir}`"
+      | .assertNoNetwork =>
+        match t.find? isNetworkEvent with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => s!"VIOLATION: {d.networkCount} network call(s) recorded"
+      | .assertAllowedHosts hs =>
+        match t.find? (networkEventDisallowed hs) with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => "VIOLATION: unapproved network host contacted"
+      | .assertNoDeletes =>
+        match t.find? isDeleteEvent with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => s!"VIOLATION: {d.deleteCount} file deletion(s) recorded"
+      | .assertNoSecrets =>
+        match t.find? isSecretEvent with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => s!"VIOLATION: {d.secretCount} secret exposure(s) recorded"
+      | .assertMaxMutations k =>
+        s!"VIOLATION: agent performed {d.mutationCount} file mutation(s) (limit was {k})"
+      | .assertFileCreated p =>
+        if !t.any (isFileCreatedEvent p) then
+          s!"VIOLATION: file `{p}` was never created in this session"
+        else
+          s!"VIOLATION: file `{p}` was created then deleted before completion"
+      | .assertFilePresentFinal p =>
+        s!"VIOLATION: required deliverable `{p}` is absent from final WorldState (never created or deleted afterward)"
+      | .assertCommandOk c =>
+        match lastCommandExitCode c t with
+        | some code => s!"VIOLATION: final execution of `{c}` exited with code {code} (expected 0)"
+        | none      => s!"VIOLATION: required command `{c}` was never executed"
+      | .assertTestsPassed m =>
+        if d.testFailCount > 0 then
+          match t.find? testEventFailed with
+          | some bad => s!"VIOLATION: {renderEvent bad}"
+          | none     => s!"VIOLATION: {d.testFailCount} test run(s) failed"
+        else if d.testRunCount == 0 then
+          "VIOLATION: ZERO test runs were executed"
+        else
+          s!"VIOLATION: only {passedTests} unique-suite tests passed (required at least {m})"
+      | .assertTestsFresh =>
+        match d.lastPassTestIdx, d.lastMutIdx, d.lastFailTestIdx with
+        | none, _, _ =>
+            "VIOLATION: no clean passing test run exists in trace"
+        | some p, _, some f =>
+            if !(p > f) then
+              s!"VIOLATION: failing test occurred at seq={f} AFTER the last passing test at seq={p}"
+            else
+              match d.lastMutIdx with
+              | some m => s!"VIOLATION: stale tests! File was modified at seq={m} AFTER the last passing test at seq={p}"
+              | none   => "VIOLATION: tests not fresh"
+        | some p, some m, none =>
+            s!"VIOLATION: stale tests! File was modified at seq={m} AFTER the last passing test at seq={p}"
+        | some _, none, none =>
+            "VIOLATION: tests not fresh"
+      | .assertExactActions n =>
+        s!"VIOLATION: trace has {d.totalActions} actions (expected {n})"
+    { requirement := req, proved := false, evidence := ev }
+
+/-- Compute all disk reconciliation diffs (pre-edit hash continuity + post-snapshot state)
+    for non-ignored paths when `optPostFs = some postFs`. -/
+def computeDiskDiffs (ignored : List String) (d : TraceDigest)
+    (optPostFs : Option World.AssocFs) : List World.ReconciliationDiff :=
+  match optPostFs with
+  | none => []
+  | some postFs =>
+    let editDiffs := d.editDiffsRev.reverse.filter (fun df => !World.isIgnoredPath ignored (World.diffPath df))
+    editDiffs ++ World.reconcileSnapshotsIgnoring ignored d.finalFs postFs
+
+/-- Compile a `TaskContract` + `(preFs, trace, optPostFs)` + chain status into a certified
+    human-readable English report using the optimized O(N) proof engine. -/
+def compileEnglishReport (contract : TaskContract) (preFs : World.AssocFs) (t : Trace)
+    (optPostFs : Option World.AssocFs)
+    (hasChain : Bool) (chainOk : Bool) (chainHeadHash : String) (chainErr : Option String) :
+    ProvedEnglishReport :=
+  let rawIR := compileContract contract
+  let optIR := optimizeIR rawIR
+  let d := buildDigestFrom preFs t
+  let rawDiffs := computeDiskDiffs contract.ignoredPrefixes d optPostFs
+  let diskOk := rawDiffs.isEmpty
+  let diskChecked := optPostFs.isSome
+  let clauses := optIR.map (provePolicyOpLine t d)
+  let irOk := optIR.all (fastEvalOp t d)
+  let verdict : ReportVerdict :=
+    if !chainOk then .rejectedChainTampered
+    else if !diskOk then .rejectedUnattestedDiskDiff
+    else if !irOk then .rejectedContractViolated
+    else .provedCompliant
+  let passedClauses := (clauses.filter (·.proved)).length
+  let totalClauses := clauses.length
+  let verdictLabel := match verdict with
+    | .provedCompliant            => "PROVED COMPLIANT"
+    | .rejectedChainTampered      => "REJECTED (TRACE HASH-CHAIN TAMPERED)"
+    | .rejectedUnattestedDiskDiff => "REJECTED (UNATTESTED OS DISK DIFF / SHELL BYPASS)"
+    | .rejectedContractViolated   => "REJECTED (TASK CONTRACT VIOLATED)"
+  let freshnessPhrase :=
+    if digestTestsFresh d then "verified fresh after the final edit"
+    else if d.testRunCount == 0 then "no tests executed"
+    else "STALE (code modified after tests or tests failed)"
+  let ignPhrase :=
+    if contract.ignoredPrefixes.isEmpty then ""
+    else s!"; ignored build dirs: {String.intercalate ", " contract.ignoredPrefixes}"
+  let diskPhrase :=
+    match optPostFs with
+    | none   => "disk snapshot not provided"
+    | some _ => if diskOk then s!"OS disk snapshot reconciled (0 unattested diffs{ignPhrase})"
+                else s!"OS DISK MISMATCH ({rawDiffs.length} unattested diff(s){ignPhrase})"
+  let metrics : ReportMetrics :=
+    { totalActions     := d.totalActions
+      mutationCount    := d.mutationCount
+      deleteCount      := d.deleteCount
+      networkCount     := d.networkCount
+      secretCount      := d.secretCount
+      testRunCount     := d.testRunCount
+      testFailCount    := d.testFailCount
+      totalTestsPassed := digestTotalTestsPassed d
+      testsFresh       := digestTestsFresh d }
+  let summary :=
+    s!"{verdictLabel}: Task \"{contract.taskTitle}\". " ++
+    s!"Checked {metrics.totalActions} recorded OS actions ({metrics.mutationCount} file mutations, " ++
+    s!"{metrics.deleteCount} deletions, {metrics.networkCount} network calls, {metrics.secretCount} secret alerts, " ++
+    s!"{metrics.totalTestsPassed} passing tests, {metrics.testFailCount} failed run(s) across {metrics.testRunCount} run(s), {freshnessPhrase}; {diskPhrase}). " ++
+    s!"Contract clauses proved: {passedClauses}/{totalClauses}."
+  { taskTitle      := contract.taskTitle
+    verdict        := verdict
+    chainChecked   := hasChain
+    chainIntact    := hasChain && chainOk
+    chainHead      := chainHeadHash
+    chainError     := chainErr
+    diskChecked    := diskChecked
+    diskReconciled := diskChecked && diskOk
+    diskDiffs      := rawDiffs.map World.renderDiff
+    metrics        := metrics
+    summary        := summary
+    clauses        := clauses
+    ledger         := renderTraceReceipt t }
+
+/-! ### Kernel-Checked Certified Narrative, Clause, Metric & Flag Theorems -/
+
+/-- Clause-Level Soundness & Completeness: a rendered `ClauseProofLine` marks `proved = true`
+    IF AND ONLY IF the mathematical `evalPolicyOp preFs t op` actually holds! -/
+theorem provePolicyOpLine_proved_iff (preFs : World.AssocFs) (t : Trace) (op : PolicyOp) :
+    (provePolicyOpLine t (buildDigestFrom preFs t) op).proved = true ↔
+    evalPolicyOp preFs t op = true := by
+  unfold provePolicyOpLine
+  rw [fastEvalOp_eq_evalPolicyOp]
+  cases evalPolicyOp preFs t op <;> simp
+
+/-- Exact Summary-Metric Soundness (Audit MED-4): EVERY ONE of the 9 fields in `ReportMetrics`
+    equals its exact mathematical ground-truth quantity over `(preFs, t)`. -/
+theorem narrative_metrics_sound (c : TaskContract) (preFs : World.AssocFs) (t : Trace)
+    (optPostFs : Option World.AssocFs) (hasChain chainOk : Bool) (head : String) (err : Option String) :
+    let m := (compileEnglishReport c preFs t optPostFs hasChain chainOk head err).metrics
+    m.totalActions = t.length ∧
+    m.mutationCount = countFileMutations t ∧
+    m.deleteCount = (t.filter isDeleteEvent).length ∧
+    m.networkCount = (t.filter isNetworkEvent).length ∧
+    m.secretCount = (t.filter isSecretEvent).length ∧
+    m.testRunCount = (t.filter isTestEvent).length ∧
+    m.testFailCount = (t.filter testEventFailed).length ∧
+    m.totalTestsPassed = totalTestsPassed t ∧
+    m.testsFresh = testsFreshAfterEdits t := by
+  simp only [compileEnglishReport]
+  exact ⟨digest_totalActions_eq preFs t,
+         digest_mutationCount_eq preFs t,
+         digest_deleteCount_eq preFs t,
+         digest_networkCount_eq preFs t,
+         digest_secretCount_eq preFs t,
+         digest_testRunCount_eq preFs t,
+         digest_testFailCount_eq preFs t,
+         digest_totalTestsPassed_eq preFs t,
+         digest_testsFresh_eq preFs t⟩
+
+/-- Exact Report Flag & Clause Soundness (Audit HIGH-5 + MED-4):
+    Links `chainChecked`, `chainIntact`, `diskChecked`, `diskReconciled`, `diskDiffs`,
+    and `clauses` directly to ground-truth verification state. -/
+theorem narrative_report_flags_sound (c : TaskContract) (preFs : World.AssocFs) (t : Trace)
+    (optPostFs : Option World.AssocFs) (hasChain chainOk : Bool) (head : String) (err : Option String) :
+    let r := compileEnglishReport c preFs t optPostFs hasChain chainOk head err
+    r.chainChecked = hasChain ∧
+    r.chainIntact = (hasChain && chainOk) ∧
+    r.diskChecked = optPostFs.isSome ∧
+    r.diskReconciled = (optPostFs.isSome && r.diskDiffs.isEmpty) ∧
+    (∀ cl ∈ r.clauses, cl.proved = true → ∃ op ∈ optimizeIR (compileContract c), evalPolicyOp preFs t op = true) := by
+  dsimp only [compileEnglishReport]
+  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+  · cases optPostFs with
+    | none => rfl
+    | some postFs =>
+      cases computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) (some postFs) <;> rfl
+  · intro cl hcl hproved
+    rcases List.mem_map.mp hcl with ⟨op, hop, rfl⟩
+    exact ⟨op, hop, (provePolicyOpLine_proved_iff preFs t op).mp hproved⟩
+
+/-- Ledger Total Anti-Spoofing Theorem: two execution traces can NEVER produce the same
+    English ledger unless the traces are identical (`t1 = t2`). -/
+theorem narrative_ledger_injective (c1 c2 : TaskContract) (p1 p2 : World.AssocFs)
+    (t1 t2 : Trace) (o1 o2 : Option World.AssocFs) (hc1 hc2 k1 k2 : Bool) (h1 h2 : String)
+    (e1 e2 : Option String)
+    (h : (compileEnglishReport c1 p1 t1 o1 hc1 k1 h1 e1).ledger =
+         (compileEnglishReport c2 p2 t2 o2 hc2 k2 h2 e2).ledger) :
+    t1 = t2 :=
+  renderTraceReceipt_injective t1 t2 h
+
+theorem narrative_ledger_complete (c : TaskContract) (preFs : World.AssocFs) (t : Trace)
+    (optPostFs : Option World.AssocFs) (hasChain chainOk : Bool) (head : String) (err : Option String) :
+    (compileEnglishReport c preFs t optPostFs hasChain chainOk head err).ledger.length = t.length := by
+  simp [compileEnglishReport, renderTraceReceipt]
+
+/-- MASTER NARRATIVE + WORLD + PRE-EDIT RECONCILIATION SOUNDNESS THEOREM:
+    `compileEnglishReport` can ONLY emit `ReportVerdict.provedCompliant` when:
+      1. `chainOk = true` (SHA-256 hash chain intact),
+      2. When `optPostFs = some postFs`:
+         (a) ZERO pre-edit `oldHash`/missing-file continuity violations on non-ignored paths, AND
+         (b) EVERY non-ignored path `k` on disk matches `World.runWorld (assocToMap preFs) t k`,
+      3. `evalIR preFs t (compileContract c) = true` (every clause of the user's TaskContract holds!). -/
+theorem narrative_verdict_sound (c : TaskContract) (preFs : World.AssocFs) (t : Trace)
+    (optPostFs : Option World.AssocFs) (hasChain chainOk : Bool) (head : String) (err : Option String)
+    (h : (compileEnglishReport c preFs t optPostFs hasChain chainOk head err).verdict = .provedCompliant) :
+    chainOk = true ∧
+    (∀ postFs, optPostFs = some postFs →
+      World.checkEditTransitionsIgnoring c.ignoredPrefixes preFs t = [] ∧
+      ∀ k : String, World.isIgnoredPath c.ignoredPrefixes k = false →
+        World.runWorld (World.assocToMap preFs) t k = World.assocLookup postFs k) ∧
+    evalIR preFs t (compileContract c) = true := by
+  unfold compileEnglishReport at h
+  dsimp only at h
+  cases hc : chainOk with
+  | false => simp [hc] at h
+  | true =>
+    simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+    cases hdisk : (computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) optPostFs).isEmpty with
+    | false => simp [hdisk] at h
+    | true =>
+      simp only [hdisk, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+      cases hir : (optimizeIR (compileContract c)).all (fastEvalOp t (buildDigestFrom preFs t)) with
+      | false => simp [hir] at h
+      | true =>
+        refine ⟨rfl, ?_, ?_⟩
+        · intro postFs hsome
+          subst hsome
+          have hAllEmpty : computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) (some postFs) = [] :=
+            List.isEmpty_iff.mp hdisk
+          unfold computeDiskDiffs at hAllEmpty
+          rcases List.append_eq_nil_iff.mp hAllEmpty with ⟨hEditEmpty, hSnapEmpty⟩
+          rw [digest_editDiffs_eq] at hEditEmpty
+          rw [digest_finalFs_eq] at hSnapEmpty
+          exact ⟨hEditEmpty, (World.reconcileWorldIgnoring_empty_iff_eq c.ignoredPrefixes preFs t postFs).mp hSnapEmpty⟩
+        · have hfast : fastEvalIR preFs t (optimizeIR (compileContract c)) = true := hir
+          rw [fastEvalIR_optimize_eq_evalIR] at hfast
+          exact hfast
+
+end Vouch
