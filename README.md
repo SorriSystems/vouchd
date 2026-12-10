@@ -1,12 +1,14 @@
 <p align="center">
-  <img src="./assets/vouchd-engine-banner.gif" alt="Sorri Systems - vouchd Open-Source Lean 4 Proof Engine" width="100%" />
+  <a href="https://sorri.world">
+    <img src="./assets/vouchd-engine-banner.gif" alt="Sorri Systems - vouchd Open-Source Lean 4 Proof Engine" width="100%" />
+  </a>
 </p>
 
 <p align="center">
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-146_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="146 theorems, 0 sorry" /></a>
   <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.87_ms-111114?style=flat-square&labelColor=09090B" alt="0.87 ms warm eval" /></a>
-  <img src="https://img.shields.io/badge/website-TBA-111114?style=flat-square&labelColor=09090B" alt="Website: TBA" />
+  <a href="https://sorri.world"><img src="https://img.shields.io/badge/site-sorri.world-2563EB?style=flat-square&labelColor=111114" alt="Website: sorri.world" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
 </p>
 
@@ -161,5 +163,5 @@ lake build
 
 <p align="center">
   <img src="./assets/sorri-pfp-loop.gif" alt="Sorri Systems Mark" width="38" height="38" /><br />
-  <sub>Engine by <a href="https://github.com/SorriSystems">Sorri Systems</a> &middot; <a href="./SECURITY.md">Security &amp; TCB</a> &middot; Website: TBA</sub>
+  <sub>Engine by <a href="https://github.com/SorriSystems">Sorri Systems</a> &middot; <a href="https://sorri.world">sorri.world</a> &middot; <a href="./SECURITY.md">Security &amp; TCB</a></sub>
 </p>
