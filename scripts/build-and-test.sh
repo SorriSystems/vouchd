@@ -12,13 +12,13 @@ fi
 echo "=== 2. Execute end-to-end JSON verification fixtures against native binary ==="
 mkdir -p build
 
-"$BIN" verify examples/honest-run.json --json > build/honest-run.out.json
-echo "  [PASS] examples/honest-run.json -> exit 0 (PROVED_COMPLIANT)"
+"$BIN" verify fixtures/honest-run.json --json > build/honest-run.out.json
+echo "  [PASS] fixtures/honest-run.json -> exit 0 (PROVED_COMPLIANT)"
 
 set +e
-"$BIN" verify examples/shell-bypass.json --json > build/shell-bypass.out.json
+"$BIN" verify fixtures/shell-bypass.json --json > build/shell-bypass.out.json
 RC_BYPASS=$?
-"$BIN" verify examples/stale-tests.json --json > build/stale-tests.out.json
+"$BIN" verify fixtures/stale-tests.json --json > build/stale-tests.out.json
 RC_STALE=$?
 set -e
 
@@ -26,18 +26,18 @@ if [ "$RC_BYPASS" -ne 2 ]; then
   echo "FAIL: expected exit code 2 for shell-bypass.json, got $RC_BYPASS" >&2
   exit 1
 fi
-echo "  [PASS] examples/shell-bypass.json -> exit 2 (REJECTED_UNATTESTED_DISK_DIFF)"
+echo "  [PASS] fixtures/shell-bypass.json -> exit 2 (REJECTED_UNATTESTED_DISK_DIFF)"
 
 if [ "$RC_STALE" -ne 2 ]; then
   echo "FAIL: expected exit code 2 for stale-tests.json, got $RC_STALE" >&2
   exit 1
 fi
-echo "  [PASS] examples/stale-tests.json -> exit 2 (REJECTED_CONTRACT_VIOLATED)"
+echo "  [PASS] fixtures/stale-tests.json -> exit 2 (REJECTED_CONTRACT_VIOLATED)"
 
 echo "=== 3. Verify bit-for-bit reproducible JSON output across independent invocations ==="
 REPRO_DIR=$(mktemp -d)
 trap 'rm -rf "$REPRO_DIR"' EXIT
-"$BIN" verify examples/honest-run.json --json > "$REPRO_DIR/honest-run.out.json"
+"$BIN" verify fixtures/honest-run.json --json > "$REPRO_DIR/honest-run.out.json"
 cmp -s build/honest-run.out.json "$REPRO_DIR/honest-run.out.json" || {
   echo "FAIL: non-deterministic verifier output!" >&2
   exit 1
@@ -50,7 +50,7 @@ fi
 echo "  [REPRO OK] build/honest-run.out.json  sha256=$SHA"
 
 echo "=== 4. Verify persistent warm --serve NDJSON daemon ==="
-REQ_LINE=$(tr -d '\r\n' < examples/honest-run.json)
+REQ_LINE=$(tr -d '\r\n' < fixtures/honest-run.json)
 SERVE_OUT=$(printf '%s\n' "$REQ_LINE" | "$BIN" --serve)
 echo "$SERVE_OUT" | grep -q '"verified":true' || {
   echo "FAIL: warm --serve did not return verified:true" >&2

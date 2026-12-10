@@ -78,7 +78,7 @@ Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace
 | [`Examples.SecretLeak`](Examples/SecretLeak.lean) | `github_pat_rejected`, `aws_key_rejected`, `npm_config_env_allowed` |
 | [`Examples.StaleTests`](Examples/StaleTests.lean) | `edit_after_test_rejected`, `pass_then_fail_rejected`, `rerun_after_edit_proved` |
 
-Runnable JSON CLI fixtures live in [`examples/`](examples/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`).
+Runnable JSON CLI fixtures live in [`fixtures/`](fixtures/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`).
 
 ---
 
@@ -151,7 +151,7 @@ lake build
 .lake/build/bin/vouchd --version
 
 # Single-shot verification (exit 0 = PROVED, 2 = REJECTED, 1 = parse/CLI error)
-.lake/build/bin/vouchd verify examples/honest-run.json --json
+.lake/build/bin/vouchd verify fixtures/honest-run.json --json
 
 # Persistent warm NDJSON daemon (~1 ms per eval, up to 16 MB per line)
 .lake/build/bin/vouchd --serve
