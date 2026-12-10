@@ -1,0 +1,2 @@
+*.sh text eol=lf
+lean-toolchain text eol=lf

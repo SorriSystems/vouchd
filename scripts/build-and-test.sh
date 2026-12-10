@@ -42,7 +42,11 @@ cmp -s build/honest-run.out.json "$REPRO_DIR/honest-run.out.json" || {
   echo "FAIL: non-deterministic verifier output!" >&2
   exit 1
 }
-SHA=$(sha256sum build/honest-run.out.json | awk '{print $1}')
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA=$(sha256sum build/honest-run.out.json | awk '{print $1}')
+else
+  SHA=$(shasum -a 256 build/honest-run.out.json | awk '{print $1}')
+fi
 echo "  [REPRO OK] build/honest-run.out.json  sha256=$SHA"
 
 echo "=== 4. Verify persistent warm --serve NDJSON daemon ==="
