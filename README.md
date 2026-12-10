@@ -1,0 +1,165 @@
+<p align="center">
+  <img src="./assets/vouchd-engine-banner.gif" alt="Sorri Systems - vouchd Open-Source Lean 4 Proof Engine" width="100%" />
+</p>
+
+<p align="center">
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-146_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="146 theorems, 0 sorry" /></a>
+  <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.87_ms-111114?style=flat-square&labelColor=09090B" alt="0.87 ms warm eval" /></a>
+  <img src="https://img.shields.io/badge/website-TBA-111114?style=flat-square&labelColor=09090B" alt="Website: TBA" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
+</p>
+
+# `vouchd` - Native Lean 4 Proof Engine for AI Agent Execution Verification
+
+> **Pre-Beta Research & Engineering Release**
+>
+> This open-source repository ships the **core Lean 4 proof kernel, formal verification library, Policy IR compiler, OS disk reconciler, SHA-256 hash-chain verifier, injective English receipt renderer, and native `--serve` verifier binary** under the [Apache License 2.0](LICENSE). No independent third-party security audit has been completed yet. Formal proofs cover only the explicitly modeled verification properties and do not cover unmodeled host capture harnesses or OS isolation boundaries (see [Security & TCB](SECURITY.md)). Sorri Systems' inline IDE agent plugin (Claude Code, Antigravity, Cursor hooks, out-of-band receipts, and Proof Inspector UI) is proprietary tooling currently **in private development** on top of this open engine.
+
+`vouchd` is a **native, zero-dependency Lean 4 verification engine** (`0` external Lake packages, `0 sorry`, `0 native_decide`, `0` opaque/partial/unsafe defs, strictly `[propext, Classical.choice, Quot.sound]`). Instead of interpreting opaque chain-of-thought or trusting chat replies, host harnesses stream SHA-256 hash-chained execution traces and OS filesystem snapshots into the native Lean 4 binary and receive a machine-checked verdict and injective plain-English receipt in sub-millisecond warm time.
+
+---
+
+## Benchmarks (Compiled Native Binary, `--serve` Warm NDJSON Worker)
+
+| Trace / Workspace Scale | Warm `--serve` Verification | `O(N)` Disk Reconciliation (`Std.HashMap`) | Heap / External Deps |
+|---|---:|---:|---:|
+| **10 events** | **0.87 ms** | - | 0 external deps |
+| **100 events / files** | **5.48 ms** | **4.55 ms** | 0 external deps |
+| **1,000 events / files** | **54.46 ms** | **38.35 ms** | 0 external deps |
+| **5,000 events / files** | **364.76 ms** | **273.88 ms** | 0 external deps |
+
+---
+
+## Verification Architecture
+
+```text
+Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace/records + postSnapshot)
+   |
+   v  Main.lean (Fail-Closed Parser & CLI / --serve Worker)
+      * Rejects unknown keys, type mismatches, ambiguous dual fields, invalid path prefixes
+      * Rejects conflicting duplicate canonical paths in preFs/postFs snapshots
+      * Enforces 16 MB request line cap and strict exit codes (0=PROVED, 2=REJECTED, 1=ERR)
+   |
+   v  Vouch.Sha256 + Vouch.Chain (Cryptographic Trace Integrity)
+      * Zero-panic pure-Lean FIPS 180-4 SHA-256 (6/6 single & multi-block NIST vectors)
+      * vd-v2 domain-separated length-prefixed prevHash preimages (blocks delimiter collisions)
+      * Exact soundness, completeness, and tamper-locator agreement (findChainTamper)
+   |
+   v  Vouch.Path + Vouch.Secrets (Canonical Containment & Credential Scan)
+      * Defeats prefix confusion, POSIX/Windows '..' traversal, trailing-dot/space segments,
+        NTFS alternate data streams (':'), null bytes, and ASCII control characters
+      * Pure-Lean token-shaped secret scanner (sk-ant-, ghp_, AKIA/ASIA, npm_, PEM)
+        with zero false positives on routine npm_config_* / npm_package_* env vars
+   |
+   v  Vouch.World (Persistent World State & O(N) OS Disk Reconciliation)
+      * O(1) Std.HashMap operational semantics proved equivalent to pure FsMap (runAssocWorld_equiv)
+      * Pre-edit oldHash continuity check (catches mismatched or missing-file edits)
+      * O(N) reconcileWorldIgnoring catches silent shell bypasses while honoring ignoredPrefixes
+   |
+   v  Vouch.Contract + Vouch.Engine (Certified Policy IR Compiler & Optimizer)
+      * Compiles TaskContract & Claim clauses into atomic PolicyIR (claimToOp_sound_all)
+      * Proved-sound optimizer passes: dedupOps + pruneSubsumedHosts (evalIR_optimize_eq)
+      * Single-pass O(N) TraceDigest reflective evaluator (fastEvalIR_optimize_eq_evalIR)
+   |
+   v  Vouch.English + Vouch.Narrative (Injective Plain-English Receipt Compiler)
+      * Control-char-free injective ledger rendering (escapeChars_no_control, renderTraceReceipt_injective)
+      * Proves verdict soundness, all 9/9 ReportMetrics, and all 9/9 ProvedEnglishReport fields
+```
+
+---
+
+## Kernel-Checked Examples (`Examples/`)
+
+| Example Module | Scenarios & Properties Proved (`0 sorry`) |
+|---|---|
+| [`Examples.OfflineAgent`](Examples/OfflineAgent.lean) | `honest_run_dir_scoped`, `honest_run_offline_and_clean`, `honest_run_deliverable_present`, `network_exfil_rejected`, `path_traversal_rejected` |
+| [`Examples.ShellBypass`](Examples/ShellBypass.lean) | `shell_bypass_caught_universally`, `ignored_build_dir_recognized`, `unignored_backdoor_not_masked` |
+| [`Examples.SecretLeak`](Examples/SecretLeak.lean) | `github_pat_rejected`, `aws_key_rejected`, `npm_config_env_allowed` |
+| [`Examples.StaleTests`](Examples/StaleTests.lean) | `edit_after_test_rejected`, `pass_then_fail_rejected`, `rerun_after_edit_proved` |
+
+Runnable JSON CLI fixtures live in [`examples/`](examples/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`).
+
+---
+
+## Formal Proofs, Axiom Footprint & Trust Boundaries
+
+### Axiom Footprint (`Lean.collectAxioms` Exhaustive Compile-Time Audit)
+
+Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean), inspecting the compiled Lean environment directly and failing the build on any `sorryAx`, `native_decide`, `partial`/`unsafe`/`opaque` definition, custom axiom, user `@[extern]`/`@[implemented_by]` override, or unlinked proof field:
+
+| Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `native_decide` / `sorry` |
+|---|---:|---|---:|
+| Core Engine (`Vouch.*`, 13 modules) | **132** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| Executable Examples (`Examples.*`, 4 modules) | **14** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| **Total Repository** | **146** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+
+### What Is Proved vs. What Remains in the TCB
+
+| Pipeline Stage | Verification Status | Evidence / Entry Points |
+|---|---|---|
+| **Pure-Lean SHA-256 & `vd-v2` Hash Chain** | **PROVED** | `sha256Bytes_size`, `verifyChainAux_iff_valid`, `prevHash_delimiter_collision_blocked` ([`Sha256.lean`](Vouch/Sha256.lean), [`Chain.lean`](Vouch/Chain.lean)) |
+| **Canonical Path Containment & Secret Scanner** | **PROVED** | `isStrictlyWithin_distinct_root`, `dotdot_always_rejected`, `anthropic_key_always_detected`, `npm_config_env_not_flagged` ([`Path.lean`](Vouch/Path.lean), [`Secrets.lean`](Vouch/Secrets.lean)) |
+| **World State & `O(N)` Disk Reconciliation** | **PROVED** | `runAssocWorld_equiv`, `reconcileWorldIgnoring_empty_iff_eq`, `shell_bypass_always_detected`, `edit_oldHash_mismatch_detected` ([`World.lean`](Vouch/World.lean)) |
+| **Policy IR Compiler, Optimizer & `O(N)` Engine** | **PROVED** | `claimToOp_sound_all`, `evalIR_optimize_eq`, `fastEvalIR_optimize_eq_evalIR`, `digest_testsFresh_eq` ([`Contract.lean`](Vouch/Contract.lean), [`Engine.lean`](Vouch/Engine.lean)) |
+| **Injective Plain-English Receipt Compiler** | **PROVED** | `escapeChars_no_control`, `renderTraceReceipt_injective`, `narrative_verdict_sound`, `narrative_metrics_sound`, `narrative_report_flags_sound` ([`English.lean`](Vouch/English.lean), [`Narrative.lean`](Vouch/Narrative.lean)) |
+| **JSON Parsing, CLI / `--serve` I/O & Host Capture** | **TCB (Explicit)** | Fail-closed JSON parser in [`Main.lean`](Main.lean), Lean 4 (`v4.36.0`) compiler, host snapshot harness, and OS container isolation (see [`SECURITY.md`](SECURITY.md)) |
+
+---
+
+## Project Layout
+
+- [`Vouch/Types.lean`](Vouch/Types.lean) - Core `ActionEvent`, `Trace`, `TraceRecord`, `Claim`, and DNS host normalization
+- [`Vouch/Path.lean`](Vouch/Path.lean) - Canonical POSIX/Windows path normalization and sandbox containment proofs
+- [`Vouch/Sha256.lean`](Vouch/Sha256.lean) - Zero-panic pure-Lean FIPS 180-4 SHA-256 with compile-time NIST vectors
+- [`Vouch/Chain.lean`](Vouch/Chain.lean) - Tamper-evident `vd-v2` hash-chain verification and tamper locator proofs
+- [`Vouch/Secrets.lean`](Vouch/Secrets.lean) - Boundary-aware token-shaped credential scanner with soundness proofs
+- [`Vouch/World.lean`](Vouch/World.lean) - Persistent `Std.HashMap` filesystem state, pre-edit hash continuity, and `O(N)` reconciliation
+- [`Vouch/Verify.lean`](Vouch/Verify.lean) - Declarative trace and claim verification semantics
+- [`Vouch/Contract.lean`](Vouch/Contract.lean) - High-level `TaskContract` compiler and certified Policy IR optimizer
+- [`Vouch/Engine.lean`](Vouch/Engine.lean) - Single-pass `O(N)` `TraceDigest` reflective proof engine
+- [`Vouch/English.lean`](Vouch/English.lean) - Anti-spoofing control-char-free injective plain-English ledger renderer
+- [`Vouch/Narrative.lean`](Vouch/Narrative.lean) - Certified `ProvedEnglishReport` compiler with exact-index proof linkage
+- [`Vouch/Hygiene.lean`](Vouch/Hygiene.lean) & [`HygieneCheck.lean`](Vouch/HygieneCheck.lean) - Compile-time axiom, opacity, and proof-linkage auditor
+- [`Examples/`](Examples.lean) - Kernel-checked example contracts and proofs (`OfflineAgent`, `ShellBypass`, `SecretLeak`, `StaleTests`)
+- [`Main.lean`](Main.lean) - Native verifier CLI and persistent `--serve` NDJSON daemon
+- [`scripts/build-and-test.sh`](scripts/build-and-test.sh) - One-command build, fixture verification, reproducibility check, and `--serve` smoke test
+
+---
+
+## Build & Verify From Source
+
+Requires **Lean 4 (`v4.36.0`)** via `elan` (pinned in [lean-toolchain](lean-toolchain)).
+
+```bash
+# Build proof kernel, HygieneCheck, Examples, and native binary + run all fixture & reproducibility checks
+./scripts/build-and-test.sh
+
+# Or build the Lean 4 workspace directly
+lake build
+```
+
+### Testing & Release Transparency
+
+- **Verified Locally:** `57/57` `lake build` jobs (`146` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` verified on Windows x64 (`Lean 4.36.0`).
+- **Cross-OS CI & Prebuilt Binaries (In Development):** GitHub Actions workflows ([`ci.yml`](.github/workflows/ci.yml) and [`release.yml`](.github/workflows/release.yml)) are configured for Ubuntu, macOS, and Windows; prebuilt release binaries + `SHA256SUMS.txt` publish once the first `v*` tag is cut.
+
+### Building Custom Harnesses on Top of `--serve`
+
+```bash
+# Print compiled engine version
+.lake/build/bin/vouchd --version
+
+# Single-shot verification (exit 0 = PROVED, 2 = REJECTED, 1 = parse/CLI error)
+.lake/build/bin/vouchd verify examples/honest-run.json --json
+
+# Persistent warm NDJSON daemon (~1 ms per eval, up to 16 MB per line)
+.lake/build/bin/vouchd --serve
+```
+
+---
+
+<p align="center">
+  <img src="./assets/sorri-pfp-loop.gif" alt="Sorri Systems Mark" width="38" height="38" /><br />
+  <sub>Engine by <a href="https://github.com/SorriSystems">Sorri Systems</a> &middot; <a href="./SECURITY.md">Security &amp; TCB</a> &middot; Website: TBA</sub>
+</p>

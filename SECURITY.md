@@ -1,0 +1,39 @@
+# vouchd Engine Security Model & Trusted Computing Base (TCB)
+
+This document draws the exact boundary between what is **mathematically proved inside the Lean 4 kernel** and what remains in the **Trusted Computing Base (TCB)**.
+
+## 1. Mathematically Proved in the Lean 4 Kernel (Removed from TCB)
+
+Enforced on every build via [Vouch/HygieneCheck.lean](./Vouch/HygieneCheck.lean) (`132` genuine hand-authored theorems, `0 sorry`, `0 native_decide`, `0` panicking `!` indexing, `0` opaque/partial/unsafe defs, `0` custom axioms, `0` user `extern`/`implemented_by` overrides, exact-index proof linkage on all `9/9` `ReportMetrics` and `9/9` `ProvedEnglishReport` fields, strictly `[propext, Classical.choice, Quot.sound]`):
+
+1. **Certified Contract Compiler & Optimizer (`Vouch/Contract.lean`):**
+   - `evalIR_optimize_eq`: `dedupOps` and `pruneSubsumedHosts` preserve exact verification semantics over every `(preFs, trace, ir)`.
+   - `claimToOp_sound_all`: universal zero spec-drift across all 10 `Claim` constructors (`Claim.createdFile` requires both session creation and final WorldState presence; `assertCommandOk` checks the final execution exit code; `assertTestsPassed` aggregates the latest passing count per unique test suite; `assertTestsFresh` requires a clean passing test strictly after both the final file edit and any failing test).
+2. **Single-Pass O(N) Reflective Proof Engine (`Vouch/Engine.lean`):**
+   - `fastEvalIR_optimize_eq_evalIR`: the single-pass `TraceDigest` evaluator produces the exact same boolean verdict as the unoptimized declarative specification on every trace and contract.
+   - `digest_editDiffs_eq` and `digest_testsFresh_eq`: pre-edit transition continuity and temporal freshness match their pure mathematical specs identically.
+3. **Persistent World State & O(N) Disk Reconciliation (`Vouch/World.lean`):**
+   - `runAssocWorld_equiv`: `O(1)` `Std.HashMap` execution matches pure `FsMap` operational semantics at every canonical path.
+   - `create_then_delete_absent` and `double_slash_delete_erases_canonical_key`: canonical path keys collapse `\\`, `//`, and `./` so key-splitting cannot evade reconciliation or final-deliverable checks.
+   - `edit_oldHash_mismatch_detected` and `edit_missing_file_detected`: editing a file with a wrong `oldHash` or editing a missing file is guaranteed detected when OS snapshots are provided.
+   - `reconcileWorldIgnoring_empty_iff_eq`, `reconcileWorld_empty_iff_eq`, and `shell_bypass_always_detected`: `O(N)` reconciliation returns `[]` iff the real OS post-snapshot matches `runWorld preFs trace` at every non-ignored path.
+4. **Tamper-Evident SHA-256 Hash Chain (`Vouch/Sha256.lean`, `Vouch/Chain.lean`):**
+   - `padMessage_size_mod_64`, `sha256Bytes_size = 32`, `sha256Hex_length = 64` (zero panicking `!` indexing; 6 single-block and multi-block FIPS 180-4 NIST vectors verified at build time).
+   - `vd-v2` domain-separated length-prefixed `prevHash` preimage (`prevHash_delimiter_collision_blocked`).
+   - `verifyChainAux_iff_valid` and `findChainTamper_none_iff_verifyChain`: exact soundness, completeness, and tamper-locator agreement.
+5. **Hardened Canonical Path Containment & Pure-Lean Secret Scanning (`Vouch/Path.lean`, `Vouch/Secrets.lean`):**
+   - `isStrictlyWithin_distinct_root`, `null_byte_always_rejected`, `dotdot_always_rejected`, `absolute_always_rejected`: defeats prefix confusion (`game-evil/` vs `game`), POSIX/Windows `..` traversal, Windows trailing-space/dot segments (`.. `, `...`), NTFS alternate data streams (`:`), control chars, and `.`-only prefixes.
+   - Pure-Lean token-shaped secret scanning across commands, hosts, paths, and test suites (`anthropic_key_always_detected`, `github_pat_always_detected`, `real_npm_token_detected`, `real_aws_key_detected`, `npm_config_env_not_flagged`).
+6. **Total Anti-Spoofing Plain-English Compiler (`Vouch/English.lean`, `Vouch/Narrative.lean`):**
+   - `escapeChars_no_control`, `parseRenderedEvent_renderEvent`, `renderEvent_injective`, `renderTraceReceipt_injective`: no two distinct execution histories can render to the same plain-English ledger, and zero control chars (`\n`, `\r`, ANSI `\x1b`) can spoof terminal lines.
+   - `narrative_verdict_sound`, `narrative_metrics_sound`, `narrative_report_flags_sound`, `provePolicyOpLine_proved_iff`, `narrative_ledger_complete`: `PROVED_COMPLIANT` is emitted only when the SHA-256 chain is intact, pre-edit transitions and post-disk snapshot reconcile with zero non-ignored diffs, every contract clause holds, all 9 summary metrics equal ground truth, and zero actions are omitted.
+
+## 2. Explicit Trusted Computing Base (TCB)
+
+These components are NOT formally proved inside the Lean 4 kernel and remain explicit trust assumptions:
+
+1. **Lean 4 Kernel & Native Compiler:** The Lean 4 (`v4.36.0`) type-checker, C code generator, and C compiler producing `vouchd`.
+2. **JSON Parser & CLI / Daemon I/O (`Main.lean`):** `Lean.Data.Json.parse`, strict fail-closed request/contract decoding, and stdio NDJSON framing.
+3. **Host Capture Harness & OS Isolation:** Any host runtime, plugin, CI runner, or container harness that feeds `preFs`, `postFs`, and `chainedTrace` into `vouchd`. For hostile/untrusted shell-capable agents, execute the agent inside an isolated container and capture filesystem snapshots + invoke `vouchd` from the trusted host outside the container.
+4. **Cryptographic Assumption:** Preimage and collision resistance of SHA-256 (FIPS 180-4).
+5. **Subjective Quality & Contract Review:** Lean 4 proves objective execution and contract compliance, not subjective taste. Because natural-language prompts can be ambiguous, `vouchd` echoes every compiled contract clause in plain English so the human confirms the exact contract that was proved.
