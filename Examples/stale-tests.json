@@ -1,0 +1,14 @@
+{
+  "contract": {
+    "taskTitle": "Patch src/math.ts with fresh passing tests",
+    "allowedDir": "src",
+    "minTestsPassed": 3,
+    "requireFreshTests": true
+  },
+  "preSnapshot": [],
+  "trace": [
+    { "kind": "fileCreated", "path": "src/math.ts", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bytes": 100 },
+    { "kind": "testRun", "suite": "unit", "passed": 3, "failed": 0 },
+    { "kind": "fileEdited", "path": "src/math.ts", "oldHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "newHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  ]
+}

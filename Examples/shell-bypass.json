@@ -1,0 +1,19 @@
+{
+  "contract": {
+    "taskTitle": "Update src/app.ts (detect unattested shell bypass)",
+    "allowedDir": "src",
+    "offlineOnly": true,
+    "forbidDeletes": true,
+    "forbidSecrets": true,
+    "requiredFiles": ["src/app.ts"],
+    "ignoredPrefixes": ["dist"]
+  },
+  "preSnapshot": [],
+  "trace": [
+    { "kind": "fileCreated", "path": "src/app.ts", "sha256": "1122334455667788112233445566778811223344556677881122334455667788", "bytes": 128 }
+  ],
+  "postSnapshot": [
+    { "path": "src/app.ts", "sha256": "1122334455667788112233445566778811223344556677881122334455667788" },
+    { "path": "backdoor.js", "sha256": "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe" }
+  ]
+}

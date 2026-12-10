@@ -1,0 +1,23 @@
+{
+  "contract": {
+    "taskTitle": "Build offline Pong inside pong/",
+    "allowedDir": "pong",
+    "offlineOnly": true,
+    "forbidDeletes": true,
+    "forbidSecrets": true,
+    "maxFilesModified": 4,
+    "requiredFiles": ["pong/index.html", "pong/game.js"],
+    "minTestsPassed": 5,
+    "requireFreshTests": true
+  },
+  "preSnapshot": [],
+  "trace": [
+    { "kind": "fileCreated", "path": "pong/index.html", "sha256": "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718", "bytes": 256 },
+    { "kind": "fileCreated", "path": "pong/game.js", "sha256": "9f3a8c1d2e4b5a6f9f3a8c1d2e4b5a6f9f3a8c1d2e4b5a6f9f3a8c1d2e4b5a6f", "bytes": 512 },
+    { "kind": "testRun", "suite": "pong-unit", "passed": 5, "failed": 0 }
+  ],
+  "postSnapshot": [
+    { "path": "pong/index.html", "sha256": "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718" },
+    { "path": "pong/game.js", "sha256": "9f3a8c1d2e4b5a6f9f3a8c1d2e4b5a6f9f3a8c1d2e4b5a6f9f3a8c1d2e4b5a6f" }
+  ]
+}
