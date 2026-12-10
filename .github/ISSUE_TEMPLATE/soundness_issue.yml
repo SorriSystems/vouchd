@@ -1,0 +1,23 @@
+name: Formal Proof / Soundness Issue
+description: Report a proof gap, axiom violation, HygieneCheck issue, or specification mismatch in Vouch/.
+labels: ["soundness"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you found an exploitable verification bypass, please use Private Vulnerability Reporting
+        (`Security -> Advisories -> Report a vulnerability`) rather than a public issue.
+  - type: input
+    id: module
+    attributes:
+      label: Affected Lean Module / Theorem
+      placeholder: "Vouch/World.lean - reconcileWorldIgnoring_empty_iff_eq"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Technical Details / Counterexample
+      description: Provide the Lean snippet, counterexample trace, or `Lean.collectAxioms` output.
+    validations:
+      required: true

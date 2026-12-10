@@ -37,3 +37,11 @@ These components are NOT formally proved inside the Lean 4 kernel and remain exp
 3. **Host Capture Harness & OS Isolation:** Any host runtime, plugin, CI runner, or container harness that feeds `preFs`, `postFs`, and `chainedTrace` into `vouchd`. For hostile/untrusted shell-capable agents, execute the agent inside an isolated container and capture filesystem snapshots + invoke `vouchd` from the trusted host outside the container.
 4. **Cryptographic Assumption:** Preimage and collision resistance of SHA-256 (FIPS 180-4).
 5. **Subjective Quality & Contract Review:** Lean 4 proves objective execution and contract compliance, not subjective taste. Because natural-language prompts can be ambiguous, `vouchd` echoes every compiled contract clause in plain English so the human confirms the exact contract that was proved.
+
+## 3. Reporting Vulnerabilities & Triage SLA
+
+- **Private Disclosure:** Report exploitable verification bypasses, SHA-256 chain flaws, path-containment escapes, or soundness gaps privately via GitHub **Private Vulnerability Reporting** (`Security -> Advisories -> Report a vulnerability`). Do not open public issues for unpatched security flaws.
+- **Triage Cadence:**
+  - **P0 (Soundness flaw, chain/disk bypass, parser crash):** Acknowledged within 48 hours; regression theorem/fixture required before merge; same-day patch release (`v0.x.y`).
+  - **P1 (False-positive rejection on valid workflow, OS-specific failure):** Targeted fix within 48 to 72 hours with regression test.
+  - **P2 (Non-security enhancements and new fixtures):** Batched into regular minor releases.

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security & Soundness Disclosure (Private)
+    url: https://github.com/SorriSystems/vouchd/security/advisories/new
+    about: Report exploitable bypasses, hash-chain flaws, or path-containment vulnerabilities privately.
+  - name: Documentation & Quickstart
+    url: https://sorri.world/docs
+    about: Engine CLI reference, fixtures, and TCB documentation.
