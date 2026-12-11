@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://sorri.world">
-    <img src="./assets/vouchd-engine-banner.gif" alt="Sorri Systems - vouchd Open-Source Lean 4 Proof Engine" width="100%" />
+    <img src="./assets/vouchd-engine-banner.gif?v=2" alt="Sorri Systems - vouchd Open-Source Proof Engine" width="100%" />
   </a>
 </p>
 
