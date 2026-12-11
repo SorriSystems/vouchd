@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
-  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-155_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="155 theorems, 0 sorry" /></a>
-  <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.87_ms-111114?style=flat-square&labelColor=09090B" alt="0.87 ms warm eval" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-182_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="182 theorems, 0 sorry" /></a>
+  <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.90_ms-111114?style=flat-square&labelColor=09090B" alt="0.90 ms warm eval" /></a>
   <a href="https://sorri.world"><img src="https://img.shields.io/badge/site-sorri.world-2563EB?style=flat-square&labelColor=111114" alt="Website: sorri.world" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
 </p>
@@ -26,10 +26,10 @@
 
 | Trace / Workspace Scale | Warm `--serve` Verification | `O(N)` Disk Reconciliation (`Std.HashMap`) | Heap / External Deps |
 |---|---:|---:|---:|
-| **10 events** | **0.87 ms** | - | 0 external deps |
-| **100 events / files** | **5.48 ms** | **4.55 ms** | 0 external deps |
-| **1,000 events / files** | **54.46 ms** | **38.35 ms** | 0 external deps |
-| **5,000 events / files** | **364.76 ms** | **273.88 ms** | 0 external deps |
+| **10 events** | **0.90 ms** | - | 0 external deps |
+| **100 events / files** | **5.26 ms** | **4.32 ms** | 0 external deps |
+| **1,000 events / files** | **56.53 ms** (**12.30 ms** `+5` delta) | **46.00 ms** | 0 external deps |
+| **5,000 events / files** | **349.92 ms** | **229.12 ms** | 0 external deps |
 
 ---
 
@@ -79,6 +79,7 @@ Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace
 | [`Examples.ShellBypass`](Examples/ShellBypass.lean) | `shell_bypass_caught_universally`, `ignored_build_dir_recognized`, `unignored_backdoor_not_masked` |
 | [`Examples.SecretLeak`](Examples/SecretLeak.lean) | `github_pat_rejected`, `aws_key_rejected`, `npm_config_env_allowed` |
 | [`Examples.StaleTests`](Examples/StaleTests.lean) | `edit_after_test_rejected`, `pass_then_fail_rejected`, `rerun_after_edit_proved` |
+| [`Examples.ChainSecurity`](Examples/ChainSecurity.lean) | `cross_constructor_preimage_separated`, `distinct_seq_preimage_separated`, `incremental_multiturn_chain_sound` |
 
 Runnable JSON CLI fixtures live in [`fixtures/`](fixtures/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`).
 
@@ -92,15 +93,15 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `native_decide` / `sorry` |
 |---|---:|---|---:|
-| Core Engine (`Vouch.*`, 13 modules) | **138** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| Executable Examples (`Examples.*`, 4 modules) | **17** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| **Total Repository** | **155** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+| Core Engine (`Vouch.*`, 13 modules) | **162** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| Executable Examples (`Examples.*`, 5 modules) | **20** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| **Total Repository** | **182** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
 
 ### What Is Proved vs. What Remains in the TCB
 
 | Pipeline Stage | Verification Status | Evidence / Entry Points |
 |---|---|---|
-| **Pure-Lean SHA-256 & `vd-v2` Hash Chain** | **PROVED** | `sha256Bytes_size`, `verifyChainAux_iff_valid`, `prevHash_delimiter_collision_blocked` ([`Sha256.lean`](Vouch/Sha256.lean), [`Chain.lean`](Vouch/Chain.lean)) |
+| **Pure-Lean SHA-256 & `vd-v2` Hash Chain** | **PROVED** | `sha256Bytes_size`, `canonicalEventPayload_injective`, `computeEntryPreimage_injective`, `verifyChain_append`, `verifyChainAux_iff_valid` ([`Sha256.lean`](Vouch/Sha256.lean), [`Chain.lean`](Vouch/Chain.lean)) |
 | **Canonical Path Containment & Secret Scanner** | **PROVED** | `isStrictlyWithin_distinct_root`, `dotdot_always_rejected`, `anthropic_key_always_detected`, `npm_config_env_not_flagged` ([`Path.lean`](Vouch/Path.lean), [`Secrets.lean`](Vouch/Secrets.lean)) |
 | **World State & `O(N)` Disk Reconciliation** | **PROVED** | `runAssocWorld_equiv`, `reconcileWorldIgnoring_empty_iff_eq`, `shell_bypass_always_detected`, `edit_oldHash_mismatch_detected` ([`World.lean`](Vouch/World.lean)) |
 | **Policy IR Compiler, Optimizer & `O(N)` Engine** | **PROVED** | `claimToOp_sound_all`, `evalIR_optimize_eq`, `fastEvalIR_optimize_eq_evalIR`, `digest_testsFresh_eq` ([`Contract.lean`](Vouch/Contract.lean), [`Engine.lean`](Vouch/Engine.lean)) |
@@ -123,7 +124,7 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 - [`Vouch/English.lean`](Vouch/English.lean) - Anti-spoofing control-char-free injective plain-English ledger renderer
 - [`Vouch/Narrative.lean`](Vouch/Narrative.lean) - Certified `ProvedEnglishReport` compiler with exact-index proof linkage
 - [`Vouch/Hygiene.lean`](Vouch/Hygiene.lean) & [`HygieneCheck.lean`](Vouch/HygieneCheck.lean) - Compile-time axiom, opacity, and proof-linkage auditor
-- [`Examples/`](Examples.lean) - Kernel-checked example contracts and proofs (`OfflineAgent`, `ShellBypass`, `SecretLeak`, `StaleTests`)
+- [`Examples/`](Examples.lean) - Kernel-checked example contracts and proofs (`OfflineAgent`, `ShellBypass`, `SecretLeak`, `StaleTests`, `ChainSecurity`)
 - [`Main.lean`](Main.lean) - Native verifier CLI and persistent `--serve` NDJSON daemon
 - [`scripts/build-and-test.sh`](scripts/build-and-test.sh) - One-command build, fixture verification, reproducibility check, and `--serve` smoke test
 
@@ -143,7 +144,7 @@ lake build
 
 ### Testing & Release Transparency
 
-- **Verified Locally:** `57/57` `lake build` jobs (`155` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` verified on Windows x64 (`Lean 4.36.0`).
+- **Verified Locally:** `59/59` `lake build` jobs (`182` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache verified on Windows x64 (`Lean 4.36.0`).
 - **Cross-OS CI & Prebuilt Binaries (In Development):** GitHub Actions workflows ([`ci.yml`](.github/workflows/ci.yml) and [`release.yml`](.github/workflows/release.yml)) are configured for Ubuntu, macOS, and Windows; prebuilt release binaries + `SHA256SUMS.txt` publish once the first `v*` tag is cut.
 
 ### Building Custom Harnesses on Top of `--serve`

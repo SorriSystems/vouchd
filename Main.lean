@@ -191,8 +191,23 @@ private def allowedTopLevelKeys : List String :=
   [ "records", "genesis", "trace", "preSnapshot", "postSnapshot"
   , "contract", "claims", "ignoredPrefixes" ]
 
-/-- Pure core request evaluator returning `(ok, responseJson, humanText)`. -/
-def evaluateRequest (parsed : Json) : Except String (Bool × Json × String) := do
+/-- Trusted in-memory prefix cache for warm `vouchd --serve` sessions.
+    Backed by `Vouch.verifyChain_append`, `Vouch.findChainTamper_append_of_valid_prefix`,
+    and `Vouch.chainHead_append`: verifies only newly appended `delta` records in O(|delta|)
+    SHA-256 work while preserving 100% equivalence to full-history verification. -/
+structure VerifiedChainPrefix where
+  records : List TraceRecord
+  len     : Nat
+  head    : String
+
+abbrev ChainCache := Std.HashMap String VerifiedChainPrefix
+
+def maxChainCacheEntries : Nat := 16
+
+/-- Pure core request evaluator with optional verified-prefix cache,
+    returning `(ok, responseJson, humanText, updatedCache)`. -/
+def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
+    Except String (Bool × Json × String × ChainCache) := do
   let topObj ← parsed.getObj?
   let topKvs := topObj.toList
   for (k, _) in topKvs do
@@ -213,18 +228,37 @@ def evaluateRequest (parsed : Json) : Except String (Bool × Json × String) := 
   if !hasContract && !hasClaims then
     throw "Missing verification target: provide either `contract` or `claims`"
 
-  let (trace, hasChain, chainOk, chainError, headHash) ←
+  let (trace, hasChain, chainOk, chainError, headHash, nextCache) ←
     match lookupKey? topKvs "records" with
     | some recJson =>
       let genesis ← match lookupKey? topKvs "genesis" with
         | some gj => gj.getStr?
         | none    => throw "Missing required `genesis` string for `records`"
       let recs ← parseArrayWith parseTraceRecord recJson
-      pure (recs.map (·.event), true, verifyChain genesis recs, findChainTamper genesis recs, chainHead genesis recs)
+      let (ok, err, head) :=
+        match cache[genesis]? with
+        | some entry =>
+          if recs.length ≥ entry.len && recs.take entry.len == entry.records then
+            let delta := recs.drop entry.len
+            (verifyChainSuffix entry.head entry.len delta,
+             findChainTamperSuffix entry.head entry.len delta,
+             chainHead entry.head delta)
+          else
+            (verifyChain genesis recs, findChainTamper genesis recs, chainHead genesis recs)
+        | none =>
+          (verifyChain genesis recs, findChainTamper genesis recs, chainHead genesis recs)
+      let updatedCache :=
+        if ok then
+          let base :=
+            if cache.size ≥ maxChainCacheEntries && !cache.contains genesis then ∅ else cache
+          base.insert genesis { records := recs, len := recs.length, head := head }
+        else
+          cache
+      pure (recs.map (·.event), true, ok, err, head, updatedCache)
     | none =>
       let traceJson := (lookupKey? topKvs "trace").getD (Json.arr #[])
       let t ← parseArrayWith parseActionEvent traceJson
-      pure (t, false, true, none, "")
+      pure (t, false, true, none, "", cache)
 
   let preFs : World.AssocFs ← match lookupKey? topKvs "preSnapshot" with
     | some j => parseStrictSnapshot "preSnapshot" j
@@ -299,7 +333,7 @@ def evaluateRequest (parsed : Json) : Except String (Bool × Json × String) := 
     for line in report.ledger do
       lines := lines.push s!"  {idx}. {line}"
       idx := idx + 1
-    return (ok, outObj, String.intercalate "\n" lines.toList)
+    return (ok, outObj, String.intercalate "\n" lines.toList, nextCache)
   | none =>
     let claimsJson := (lookupKey? topKvs "claims").getD (Json.arr #[])
     let claims ← parseArrayWith parseClaim claimsJson
@@ -371,13 +405,19 @@ def evaluateRequest (parsed : Json) : Except String (Bool × Json × String) := 
     for line in receipt do
       lines := lines.push s!"  {idx}. {line}"
       idx := idx + 1
-    return (verdictOk, outObj, String.intercalate "\n" lines.toList)
+    return (verdictOk, outObj, String.intercalate "\n" lines.toList, nextCache)
 
-/-- Persistent warm NDJSON server loop (`vouchd --serve`): eliminates per-call OS process spawn.
+def evaluateRequest (parsed : Json) : Except String (Bool × Json × String) := do
+  let (ok, outObj, humanText, _) ← evaluateRequestWithCache ∅ parsed
+  return (ok, outObj, humanText)
+
+/-- Persistent warm NDJSON server loop (`vouchd --serve`): eliminates per-call OS process spawn
+    and caches verified session chain prefixes for O(|delta|) incremental SHA-256 verification.
     Wraps stdin/stdout IO safely, enforces max line length, and ALWAYS emits `"verified": false` on error. -/
 def runServeLoop : IO UInt32 := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
+  let mut cache : ChainCache := ∅
   repeat do
     let line ← try
       stdin.getLine
@@ -399,13 +439,15 @@ def runServeLoop : IO UInt32 := do
     let trimmed := line.trimAscii.toString
     if trimmed.isEmpty then
       continue
-    let respJson : Json :=
+    let respJson : Json ←
       match Json.parse trimmed with
-      | .error e => Json.mkObj [("verified", Json.bool false), ("error", Json.str s!"JSON parse error: {e}")]
+      | .error e => pure (Json.mkObj [("verified", Json.bool false), ("error", Json.str s!"JSON parse error: {e}")])
       | .ok j =>
-        match evaluateRequest j with
-        | .error e => Json.mkObj [("verified", Json.bool false), ("error", Json.str e)]
-        | .ok (_, outJson, _) => outJson
+        match evaluateRequestWithCache cache j with
+        | .error e => pure (Json.mkObj [("verified", Json.bool false), ("error", Json.str e)])
+        | .ok (_, outJson, _, nextCache) => do
+          cache := nextCache
+          pure outJson
     try
       stdout.putStrLn respJson.compress
       stdout.flush
