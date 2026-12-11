@@ -139,12 +139,10 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
         | some code => s!"VIOLATION: final execution of `{c}` exited with code {code} (expected 0)"
         | none      => s!"VIOLATION: required command `{c}` was never executed"
       | .assertTestsPassed m =>
-        if d.testFailCount > 0 then
-          match t.find? testEventFailed with
-          | some bad => s!"VIOLATION: {renderEvent bad}"
-          | none     => s!"VIOLATION: {d.testFailCount} test run(s) failed"
-        else if d.testRunCount == 0 then
+        if d.testRunCount == 0 then
           "VIOLATION: ZERO test runs were executed"
+        else if !digestAllSuitesPassing d then
+          "VIOLATION: one or more test suites still have failing tests in their latest run"
         else
           s!"VIOLATION: only {passedTests} unique-suite tests passed (required at least {m})"
       | .assertTestsFresh =>

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
-  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-146_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="146 theorems, 0 sorry" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-155_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="155 theorems, 0 sorry" /></a>
   <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.87_ms-111114?style=flat-square&labelColor=09090B" alt="0.87 ms warm eval" /></a>
   <a href="https://sorri.world"><img src="https://img.shields.io/badge/site-sorri.world-2563EB?style=flat-square&labelColor=111114" alt="Website: sorri.world" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
@@ -16,7 +16,7 @@
 
 > **Pre-Beta Research & Engineering Release**
 >
-> This open-source repository ships the **core Lean 4 proof kernel, formal verification library, Policy IR compiler, OS disk reconciler, SHA-256 hash-chain verifier, injective English receipt renderer, and native `--serve` verifier binary** under the [Apache License 2.0](LICENSE). No independent third-party security audit has been completed yet. Formal proofs cover only the explicitly modeled verification properties and do not cover unmodeled host capture harnesses or OS isolation boundaries (see [Security & TCB](SECURITY.md)). Sorri Systems' inline IDE agent plugin (Claude Code, Antigravity, Cursor hooks, out-of-band receipts, and Proof Inspector UI) is proprietary tooling currently **in private development** on top of this open engine.
+> This open-source repository ships the **core Lean 4 proof kernel, formal verification library, Policy IR compiler, OS disk reconciler, SHA-256 hash-chain verifier, injective English receipt renderer, and native `--serve` verifier binary** under the [Apache License 2.0](LICENSE). No independent third-party security audit has been completed yet. Formal proofs cover only the explicitly modeled verification properties and do not cover unmodeled host capture harnesses or OS isolation boundaries (see [Security & TCB](SECURITY.md)). Sorri Systems' inline IDE agent plugin (Claude Code, Antigravity, Grok Build / Cursor hooks, out-of-band receipts, and Proof Inspector UI) is proprietary tooling currently **in private development** on top of this open engine.
 
 `vouchd` is a **native, zero-dependency Lean 4 verification engine** (`0` external Lake packages, `0 sorry`, `0 native_decide`, `0` opaque/partial/unsafe defs, strictly `[propext, Classical.choice, Quot.sound]`). Instead of interpreting opaque chain-of-thought or trusting chat replies, host harnesses stream SHA-256 hash-chained execution traces and OS filesystem snapshots into the native Lean 4 binary and receive a machine-checked verdict and injective plain-English receipt in sub-millisecond warm time.
 
@@ -92,9 +92,9 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `native_decide` / `sorry` |
 |---|---:|---|---:|
-| Core Engine (`Vouch.*`, 13 modules) | **132** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| Executable Examples (`Examples.*`, 4 modules) | **14** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| **Total Repository** | **146** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+| Core Engine (`Vouch.*`, 13 modules) | **138** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| Executable Examples (`Examples.*`, 4 modules) | **17** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| **Total Repository** | **155** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
 
 ### What Is Proved vs. What Remains in the TCB
 
@@ -143,7 +143,7 @@ lake build
 
 ### Testing & Release Transparency
 
-- **Verified Locally:** `57/57` `lake build` jobs (`146` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` verified on Windows x64 (`Lean 4.36.0`).
+- **Verified Locally:** `57/57` `lake build` jobs (`155` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` verified on Windows x64 (`Lean 4.36.0`).
 - **Cross-OS CI & Prebuilt Binaries (In Development):** GitHub Actions workflows ([`ci.yml`](.github/workflows/ci.yml) and [`release.yml`](.github/workflows/release.yml)) are configured for Ubuntu, macOS, and Windows; prebuilt release binaries + `SHA256SUMS.txt` publish once the first `v*` tag is cut.
 
 ### Building Custom Harnesses on Top of `--serve`

@@ -91,19 +91,23 @@ def runAssocWorld (pre : AssocFs) (t : Trace) : AssocFs :=
 /-! ### O(N) Disk Snapshot & Pre-Edit Transition Reconciliation -/
 
 inductive ReconciliationDiff where
-  | unattestedCreate  (path : String) (actualHash : String)
-  | unattestedModify  (path : String) (expectedHash : String) (actualHash : String)
-  | unattestedDelete  (path : String) (expectedHash : String)
-  | unattestedPreEdit (path : String) (expectedOldHash : String) (recordedOldHash : String)
-  | editOfMissingFile (path : String) (recordedOldHash : String)
+  | unattestedCreate     (path : String) (actualHash : String)
+  | unattestedModify     (path : String) (expectedHash : String) (actualHash : String)
+  | unattestedDelete     (path : String) (expectedHash : String)
+  | unattestedPreEdit    (path : String) (expectedOldHash : String) (recordedOldHash : String)
+  | editOfMissingFile    (path : String) (recordedOldHash : String)
+  | createOfExistingFile (path : String) (existingHash : String) (recordedNewHash : String)
+  | deleteOfMissingFile  (path : String)
   deriving Repr, DecidableEq
 
 def diffPath : ReconciliationDiff → String
-  | .unattestedCreate p _      => p
-  | .unattestedModify p _ _    => p
-  | .unattestedDelete p _      => p
-  | .unattestedPreEdit p _ _   => p
-  | .editOfMissingFile p _     => p
+  | .unattestedCreate p _        => p
+  | .unattestedModify p _ _      => p
+  | .unattestedDelete p _        => p
+  | .unattestedPreEdit p _ _     => p
+  | .editOfMissingFile p _       => p
+  | .createOfExistingFile p _ _  => p
+  | .deleteOfMissingFile p       => p
 
 def renderDiff : ReconciliationDiff → String
   | .unattestedCreate p act =>
@@ -116,14 +120,29 @@ def renderDiff : ReconciliationDiff → String
       s!"[UNATTESTED PRE-EDIT] `{p}` was edited claiming oldHash={recOld}, but world state had sha256={expOld} (possible intermediate shell tamper)"
   | .editOfMissingFile p recOld =>
       s!"[EDIT OF MISSING FILE] `{p}` was edited (oldHash={recOld}) despite not existing in prior world state"
+  | .createOfExistingFile p expH newH =>
+      s!"[CREATE OF EXISTING FILE] `{p}` was recorded as fileCreated (sha256={newH}) despite already existing in world state (sha256={expH})"
+  | .deleteOfMissingFile p =>
+      s!"[DELETE OF MISSING FILE] `{p}` was recorded as fileDeleted despite not existing in prior world state"
 
-/-- Check whether a single event violates pre-edit state continuity (audit HIGH-2). -/
+/-- Check whether a single filesystem event violates world-state transition continuity
+    (create of existing file, edit of missing file / wrong `oldHash`, delete of missing file). -/
 @[inline] def stepEditDiff (fs : AssocFs) : ActionEvent → Option ReconciliationDiff
+  | .fileCreated p newH _ =>
+    let k := normKey p
+    match fs[k]? with
+    | some expH => some (.createOfExistingFile k expH newH)
+    | none      => none
   | .fileEdited p oldH _ =>
     let k := normKey p
     match fs[k]? with
     | none        => some (.editOfMissingFile k oldH)
     | some expOld => if expOld == oldH then none else some (.unattestedPreEdit k expOld oldH)
+  | .fileDeleted p =>
+    let k := normKey p
+    match fs[k]? with
+    | none   => some (.deleteOfMissingFile k)
+    | some _ => none
   | _ => none
 
 /-- Pure recursive collector of all pre-edit hash / missing-file continuity violations. -/
@@ -250,6 +269,20 @@ theorem edit_oldHash_mismatch_detected (pre : AssocFs) (p expOld recOld newH : S
 theorem edit_missing_file_detected (pre : AssocFs) (p recOld newH : String)
     (hpre : pre[normKey p]? = none) :
     checkEditTransitionsAux pre [.fileEdited p recOld newH] ≠ [] := by
+  simp [checkEditTransitionsAux, stepEditDiff, hpre]
+
+/-- Anti-Overwrite Continuity Theorem (Bounty E1): recording `fileCreated` on an already
+    existing file is GUARANTEED detected by `checkEditTransitionsAux`. -/
+theorem create_existing_file_detected (pre : AssocFs) (p expH newH : String) (sz : Nat)
+    (hpre : pre[normKey p]? = some expH) :
+    checkEditTransitionsAux pre [.fileCreated p newH sz] ≠ [] := by
+  simp [checkEditTransitionsAux, stepEditDiff, hpre]
+
+/-- Anti-Ghost-Delete Continuity Theorem (Bounty E1): recording `fileDeleted` on a
+    non-existent file is GUARANTEED detected by `checkEditTransitionsAux`. -/
+theorem delete_missing_file_detected (pre : AssocFs) (p : String)
+    (hpre : pre[normKey p]? = none) :
+    checkEditTransitionsAux pre [.fileDeleted p] ≠ [] := by
   simp [checkEditTransitionsAux, stepEditDiff, hpre]
 
 private theorem mem_keys_of_getElem?_some (m : AssocFs) (k v : String) (h : m[k]? = some v) :

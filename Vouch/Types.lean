@@ -53,7 +53,7 @@ inductive Claim where
   | createdFile (path : String)
   /-- The FINAL execution of `cmd` in the trace exited with code 0. -/
   | commandSucceeded (cmd : String)
-  /-- At least one `testRun` occurred, zero tests failed across all runs, and latest unique-suite passed >= minPassed. -/
+  /-- At least one `testRun` occurred, every test suite's latest run has 0 failures, and latest unique-suite passed >= minPassed. -/
   | allTestsPassed (minPassed : Nat)
   /-- Completeness claim: total number of real actions executed equals `n` (no silent extra actions). -/
   | exactActionCount (n : Nat)
@@ -147,20 +147,32 @@ def testEventPassed : ActionEvent → Nat
   | .testRun _ passed _ => passed
   | _                   => 0
 
-/-- Step per-suite latest passing test counts (overwrites prior runs of the same suite,
-    defeating repeated-run count inflation and post-edit test deletion bypasses). -/
-@[inline] def stepSuitePassed (m : Std.HashMap String Nat) : ActionEvent → Std.HashMap String Nat
-  | .testRun suite passed failed => m.insert suite (if failed == 0 then passed else 0)
+/-- Step per-suite latest `(passed, failed)` status (overwrites prior runs of the same
+    suite: defeats repeated-run count inflation and post-edit test deletion while allowing
+    genuine TDD red -> fix -> green re-runs and still blocking any unfixed suite). -/
+@[inline] def stepSuiteStatus (m : Std.HashMap String (Nat × Nat)) :
+    ActionEvent → Std.HashMap String (Nat × Nat)
+  | .testRun suite passed failed => m.insert suite (if failed == 0 then passed else 0, failed)
   | _ => m
 
-def latestSuitePassed (t : Trace) : Std.HashMap String Nat :=
-  t.foldl stepSuitePassed ∅
+def latestSuiteStatus (t : Trace) : Std.HashMap String (Nat × Nat) :=
+  t.foldl stepSuiteStatus ∅
 
-def sumSuitePassed (m : Std.HashMap String Nat) : Nat :=
-  m.fold (fun acc _ v => acc + v) 0
+def sumSuiteStatusPassed (m : Std.HashMap String (Nat × Nat)) : Nat :=
+  m.fold (fun acc _ v => acc + v.1) 0
+
+/-- True iff EVERY test suite recorded in `m` has `latestFailed == 0`. -/
+def allSuitesLatestGreen (m : Std.HashMap String (Nat × Nat)) : Bool :=
+  m.keys.all fun k =>
+    match m[k]? with
+    | some v => v.2 == 0
+    | none   => true
+
+def allSuitesPassing (t : Trace) : Bool :=
+  allSuitesLatestGreen (latestSuiteStatus t)
 
 /-- Total passing tests across the LATEST run of each distinct test suite. -/
 def totalTestsPassed (t : Trace) : Nat :=
-  sumSuitePassed (latestSuitePassed t)
+  sumSuiteStatusPassed (latestSuiteStatus t)
 
 end Vouch

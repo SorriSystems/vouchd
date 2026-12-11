@@ -100,7 +100,7 @@ def evalPolicyOp (preFs : World.AssocFs) (t : Trace) : PolicyOp → Bool
   | .assertCommandOk c        => commandLastSucceeded c t
   | .assertTestsPassed m      =>
       t.any isTestEvent &&
-      t.all (fun e => !testEventFailed e) &&
+      allSuitesPassing t &&
       decide (totalTestsPassed t ≥ m)
   | .assertTestsFresh         => testsFreshAfterEdits t
   | .assertExactActions n     => t.length == n

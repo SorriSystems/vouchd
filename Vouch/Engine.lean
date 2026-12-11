@@ -21,7 +21,7 @@ structure TraceDigest where
   secretCount      : Nat := 0
   testRunCount     : Nat := 0
   testFailCount    : Nat := 0
-  suitePassed      : Std.HashMap String Nat := ∅
+  suiteStatus      : Std.HashMap String (Nat × Nat) := ∅
   lastMutIdx       : Option Nat := none
   lastPassTestIdx  : Option Nat := none
   lastFailTestIdx  : Option Nat := none
@@ -43,7 +43,7 @@ structure TraceDigest where
     secretCount      := d.secretCount + (if isSecretEvent e then 1 else 0)
     testRunCount     := d.testRunCount + (if isTestEvent e then 1 else 0)
     testFailCount    := d.testFailCount + (if testEventFailed e then 1 else 0)
-    suitePassed      := stepSuitePassed d.suitePassed e
+    suiteStatus      := stepSuiteStatus d.suiteStatus e
     lastMutIdx       := if isFileMutationEvent e then some idx else d.lastMutIdx
     lastPassTestIdx  := match e with
       | .testRun _ passed failed => if passed > 0 && failed == 0 then some idx else d.lastPassTestIdx
@@ -59,7 +59,10 @@ def buildDigest (t : Trace) : TraceDigest :=
   buildDigestFrom World.emptyFs t
 
 @[inline] def digestTotalTestsPassed (d : TraceDigest) : Nat :=
-  sumSuitePassed d.suitePassed
+  sumSuiteStatusPassed d.suiteStatus
+
+@[inline] def digestAllSuitesPassing (d : TraceDigest) : Bool :=
+  allSuitesLatestGreen d.suiteStatus
 
 @[inline] def digestTestsFresh (d : TraceDigest) : Bool :=
   match d.lastPassTestIdx with
@@ -87,7 +90,7 @@ def fastEvalOp (t : Trace) (d : TraceDigest) : PolicyOp → Bool
   | .assertCommandOk c        => commandLastSucceeded c t
   | .assertTestsPassed m      =>
       (d.testRunCount > 0) &&
-      (d.testFailCount == 0) &&
+      digestAllSuitesPassing d &&
       decide (digestTotalTestsPassed d ≥ m)
   | .assertTestsFresh         => digestTestsFresh d
   | .assertExactActions n     => d.totalActions == n
@@ -178,8 +181,8 @@ theorem digest_testFailCount_eq (preFs : World.AssocFs) (t : Trace) :
   simpa [buildDigestFrom, initDigest] using
     foldl_filter_count testEventFailed (·.testFailCount) (fun _ _ => rfl) t (initDigest preFs)
 
-private theorem foldl_suitePassed (t : Trace) (d : TraceDigest) :
-    (t.foldl digestStep d).suitePassed = t.foldl stepSuitePassed d.suitePassed := by
+private theorem foldl_suiteStatus (t : Trace) (d : TraceDigest) :
+    (t.foldl digestStep d).suiteStatus = t.foldl stepSuiteStatus d.suiteStatus := by
   induction t generalizing d with
   | nil => rfl
   | cons e rest ih =>
@@ -187,8 +190,13 @@ private theorem foldl_suitePassed (t : Trace) (d : TraceDigest) :
 
 theorem digest_totalTestsPassed_eq (preFs : World.AssocFs) (t : Trace) :
     digestTotalTestsPassed (buildDigestFrom preFs t) = totalTestsPassed t := by
-  unfold digestTotalTestsPassed totalTestsPassed latestSuitePassed buildDigestFrom initDigest
-  rw [foldl_suitePassed]
+  unfold digestTotalTestsPassed totalTestsPassed latestSuiteStatus buildDigestFrom initDigest
+  rw [foldl_suiteStatus]
+
+theorem digest_allSuitesPassing_eq (preFs : World.AssocFs) (t : Trace) :
+    digestAllSuitesPassing (buildDigestFrom preFs t) = allSuitesPassing t := by
+  unfold digestAllSuitesPassing allSuitesPassing latestSuiteStatus buildDigestFrom initDigest
+  rw [foldl_suiteStatus]
 
 private theorem foldl_counter_zero_iff (pred : ActionEvent → Bool)
     (proj : TraceDigest → Nat)
@@ -295,7 +303,7 @@ theorem fastEvalOp_eq_evalPolicyOp (preFs : World.AssocFs) (t : Trace) (op : Pol
   | assertCommandOk c => rfl
   | assertTestsPassed m =>
     simp only [fastEvalOp, evalPolicyOp, digest_testRunCount_pos_eq,
-               digest_testFailCount_zero_eq, digest_totalTestsPassed_eq]
+               digest_allSuitesPassing_eq, digest_totalTestsPassed_eq]
   | assertTestsFresh =>
     simpa [fastEvalOp, evalPolicyOp] using digest_testsFresh_eq preFs t
   | assertExactActions n =>

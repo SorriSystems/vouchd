@@ -633,13 +633,12 @@ def explainViolation (t : Trace) (c : Claim) : Option String :=
     | .commandSucceeded cmd =>
       some s!"Agent claimed `{cmd}` succeeded (exit 0), but trace has no passing execution"
     | .allTestsPassed m =>
-      match t.find? testEventFailed with
-      | some ev => some s!"Failing test run detected: {renderEvent ev}"
-      | none =>
-        if !t.any isTestEvent then
-          some "Agent claimed tests passed, but ZERO test runs exist in trace"
-        else
-          some s!"Only {totalTestsPassed t} tests passed (claimed at least {m})"
+      if !t.any isTestEvent then
+        some "Agent claimed tests passed, but ZERO test runs exist in trace"
+      else if !allSuitesPassing t then
+        some "One or more test suites still have unresolved failures in their latest run"
+      else
+        some s!"Only {totalTestsPassed t} tests passed (claimed at least {m})"
     | .exactActionCount n =>
       some s!"Agent claimed {n} actions, but ground-truth trace contains {t.length} actions"
 
@@ -809,10 +808,9 @@ theorem explainViolation_none_iff_holds (t : Trace) (c : Claim) :
       | createdFile p => simp at hnone
       | commandSucceeded cmd => simp at hnone
       | allTestsPassed m =>
-        cases hfind : t.find? testEventFailed with
-        | some ev => simp [hfind] at hnone
-        | none =>
-          by_cases ha : (!t.any isTestEvent) = true <;> simp [hfind, ha] at hnone
+        by_cases ha : (!t.any isTestEvent) = true
+        · simp [ha] at hnone
+        · by_cases hg : (!allSuitesPassing t) = true <;> simp [ha, hg] at hnone
       | exactActionCount n => simp at hnone
     · intro holds
       exact absurd holds hnot
