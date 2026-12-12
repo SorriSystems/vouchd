@@ -39,12 +39,42 @@ theorem honest_run_dir_scoped :
     evalPolicyOp World.emptyFs honestTrace (.assertDirScope "pong") = true := by
   decide
 
-/-- Honest offline run performs zero network calls and exposes zero secrets. -/
+private theorem honestTrace_allSuitesPassing :
+    allSuitesPassing honestTrace = true := by
+  apply (allSuitesLatestGreen_eq_true_iff _).mpr
+  intro s v hs
+  simp only [honestTrace, latestSuiteStatus, List.foldl_cons, List.foldl_nil,
+             stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
+  by_cases hse : ("pong-unit" == s)
+  · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
+    subst hs; rfl
+  · simp [hse] at hs
+
+private theorem honestTrace_allSuitesAfterMut :
+    allSuitesAfterIdx (latestSuiteIdx honestTrace) 1 = true := by
+  apply (allSuitesAfterIdx_eq_true_iff _ _).mpr
+  intro s idx hs
+  simp only [honestTrace, latestSuiteIdx, latestSuiteIdxAux, stepSuiteLastIdx,
+             Std.HashMap.getElem?_insert] at hs
+  by_cases hse : ("pong-unit" == s)
+  · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
+    omega
+  · simp [hse] at hs
+
+/-- Honest offline run performs zero network calls, exposes zero secrets, and passes fresh tests. -/
 theorem honest_run_offline_and_clean :
     evalPolicyOp World.emptyFs honestTrace .assertNoNetwork = true ∧
     evalPolicyOp World.emptyFs honestTrace .assertNoSecrets = true ∧
     evalPolicyOp World.emptyFs honestTrace .assertTestsFresh = true := by
-  decide
+  refine ⟨by decide, by decide, ?_⟩
+  unfold evalPolicyOp testsFreshAfterEdits
+  have h1 : lastPassingTestIdx honestTrace = some 2 := rfl
+  have h2 : lastFileMutationIdx honestTrace = some 1 := rfl
+  have h3 : lastFailingTestIdx honestTrace = none := rfl
+  rw [h1, h2, h3]
+  dsimp only
+  rw [honestTrace_allSuitesPassing, honestTrace_allSuitesAfterMut]
+  rfl
 
 /-- Honest run establishes `pong/game.js` in the mathematical WorldState (and by
     `runAssocWorld_equiv`, in the O(1) `Std.HashMap` engine). -/

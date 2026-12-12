@@ -22,6 +22,7 @@ structure TraceDigest where
   testRunCount     : Nat := 0
   testFailCount    : Nat := 0
   suiteStatus      : Std.HashMap String (Nat × Nat) := ∅
+  suiteLastIdx     : Std.HashMap String Nat := ∅
   lastMutIdx       : Option Nat := none
   lastPassTestIdx  : Option Nat := none
   lastFailTestIdx  : Option Nat := none
@@ -44,6 +45,7 @@ structure TraceDigest where
     testRunCount     := d.testRunCount + (if isTestEvent e then 1 else 0)
     testFailCount    := d.testFailCount + (if testEventFailed e then 1 else 0)
     suiteStatus      := stepSuiteStatus d.suiteStatus e
+    suiteLastIdx     := stepSuiteLastIdx d.suiteLastIdx idx e
     lastMutIdx       := if isFileMutationEvent e then some idx else d.lastMutIdx
     lastPassTestIdx  := match e with
       | .testRun _ passed failed => if passed > 0 && failed == 0 then some idx else d.lastPassTestIdx
@@ -70,11 +72,11 @@ def buildDigest (t : Trace) : TraceDigest :=
   | some p =>
     let afterEdit := match d.lastMutIdx with
       | none   => true
-      | some m => p > m
+      | some m => decide (p > m) && allSuitesAfterIdx d.suiteLastIdx m
     let afterFail := match d.lastFailTestIdx with
       | none   => true
-      | some f => p > f
-    afterEdit && afterFail
+      | some f => decide (p > f)
+    digestAllSuitesPassing d && afterEdit && afterFail
 
 def fastEvalOp (t : Trace) (d : TraceDigest) : PolicyOp → Bool
   | .assertDirScope dir       => t.all (fun e => !eventEscapesDirStrict dir e)
@@ -268,10 +270,23 @@ private theorem foldl_lastFailTestIdx_eq (t : Trace) (d : TraceDigest) :
   | cons e rest ih =>
     simp only [List.foldl_cons, lastFailingTestIdx.go, ih, digestStep]
 
+private theorem foldl_suiteLastIdx_eq (t : Trace) (d : TraceDigest) :
+    (t.foldl digestStep d).suiteLastIdx = latestSuiteIdxAux d.totalActions d.suiteLastIdx t := by
+  induction t generalizing d with
+  | nil => rfl
+  | cons e rest ih =>
+    simp only [List.foldl_cons, latestSuiteIdxAux, ih, digestStep]
+
+theorem digest_suiteLastIdx_eq (preFs : World.AssocFs) (t : Trace) :
+    (buildDigestFrom preFs t).suiteLastIdx = latestSuiteIdx t := by
+  simpa [buildDigestFrom, initDigest, latestSuiteIdx] using foldl_suiteLastIdx_eq t (initDigest preFs)
+
 theorem digest_testsFresh_eq (preFs : World.AssocFs) (t : Trace) :
     digestTestsFresh (buildDigestFrom preFs t) = testsFreshAfterEdits t := by
-  unfold digestTestsFresh testsFreshAfterEdits buildDigestFrom initDigest
-  rw [foldl_lastMutIdx_eq, foldl_lastPassTestIdx_eq, foldl_lastFailTestIdx_eq]
+  unfold digestTestsFresh testsFreshAfterEdits
+  rw [digest_allSuitesPassing_eq preFs t, digest_suiteLastIdx_eq preFs t]
+  unfold buildDigestFrom initDigest lastPassingTestIdx lastFileMutationIdx lastFailingTestIdx
+  rw [foldl_lastPassTestIdx_eq, foldl_lastMutIdx_eq, foldl_lastFailTestIdx_eq]
   rfl
 
 theorem fastEvalOp_eq_evalPolicyOp (preFs : World.AssocFs) (t : Trace) (op : PolicyOp) :

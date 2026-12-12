@@ -146,20 +146,30 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
         else
           s!"VIOLATION: only {passedTests} unique-suite tests passed (required at least {m})"
       | .assertTestsFresh =>
-        match d.lastPassTestIdx, d.lastMutIdx, d.lastFailTestIdx with
-        | none, _, _ =>
-            "VIOLATION: no clean passing test run exists in trace"
-        | some p, _, some f =>
-            if !(p > f) then
-              s!"VIOLATION: failing test occurred at seq={f} AFTER the last passing test at seq={p}"
-            else
-              match d.lastMutIdx with
-              | some m => s!"VIOLATION: stale tests! File was modified at seq={m} AFTER the last passing test at seq={p}"
-              | none   => "VIOLATION: tests not fresh"
-        | some p, some m, none =>
-            s!"VIOLATION: stale tests! File was modified at seq={m} AFTER the last passing test at seq={p}"
-        | some _, none, none =>
-            "VIOLATION: tests not fresh"
+        if !digestAllSuitesPassing d then
+          "VIOLATION: one or more test suites still have unfixed failures in their latest run"
+        else
+          match d.lastPassTestIdx, d.lastMutIdx, d.lastFailTestIdx with
+          | none, _, _ =>
+              "VIOLATION: no clean passing test run exists in trace"
+          | some p, _, some f =>
+              if !(p > f) then
+                s!"VIOLATION: failing test occurred at seq={f} AFTER the last passing test at seq={p}"
+              else
+                match d.lastMutIdx with
+                | some m =>
+                    if !(p > m) then
+                      s!"VIOLATION: stale tests! File was modified at seq={m} AFTER the last passing test at seq={p}"
+                    else
+                      s!"VIOLATION: stale suite! One or more earlier test suites were NOT re-run after final edit at seq={m}"
+                | none   => "VIOLATION: tests not fresh"
+          | some p, some m, none =>
+              if !(p > m) then
+                s!"VIOLATION: stale tests! File was modified at seq={m} AFTER the last passing test at seq={p}"
+              else
+                s!"VIOLATION: stale suite! One or more earlier test suites were NOT re-run after final edit at seq={m}"
+          | some _, none, none =>
+              "VIOLATION: tests not fresh"
       | .assertExactActions n =>
         s!"VIOLATION: trace has {d.totalActions} actions (expected {n})"
     { requirement := req, proved := false, evidence := ev }

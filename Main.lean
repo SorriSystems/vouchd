@@ -81,7 +81,11 @@ def parseArrayWith {α : Type} (f : Json → Except String α) (j : Json) : Exce
 def parseClaim (j : Json) : Except String Claim := do
   let kind ← j.getObjValAs? String "kind"
   match kind with
-  | "onlyTouchedDir"     => return .onlyTouchedDir (← j.getObjValAs? String "dirPrefix")
+  | "onlyTouchedDir" =>
+    let raw ← j.getObjValAs? String "dirPrefix"
+    match Path.canonicalize? raw with
+    | some _ => return .onlyTouchedDir raw
+    | none   => throw s!"Claim `onlyTouchedDir` contains invalid or unsafe path prefix: `{raw}`"
   | "zeroNetworkCalls"   => return .zeroNetworkCalls
   | "allowedHosts"       =>
     let hs ← parseArrayWith (·.getStr?) (← j.getObjVal? "hosts")
@@ -89,7 +93,11 @@ def parseClaim (j : Json) : Except String Claim := do
   | "zeroFilesDeleted"   => return .zeroFilesDeleted
   | "zeroSecretsExposed" => return .zeroSecretsExposed
   | "maxFilesModified"   => return .maxFilesModified (← j.getObjValAs? Nat "limit")
-  | "createdFile"        => return .createdFile (← j.getObjValAs? String "path")
+  | "createdFile" =>
+    let raw ← j.getObjValAs? String "path"
+    match Path.canonicalize? raw with
+    | some _ => return .createdFile raw
+    | none   => throw s!"Claim `createdFile` contains invalid or unsafe path: `{raw}`"
   | "commandSucceeded"   => return .commandSucceeded (← j.getObjValAs? String "cmd")
   | "allTestsPassed"     => return .allTestsPassed (← j.getObjValAs? Nat "minPassed")
   | "exactActionCount"   => return .exactActionCount (← j.getObjValAs? Nat "count")
@@ -133,10 +141,24 @@ private def parseOptFieldDefault {α : Type} (kvs : List (String × Json)) (k : 
   | some x => return x
   | none   => return dft
 
+private def protectedPolicyPrefixes : List String :=
+  [ ".vouchd.json", ".vouchdignore", ".gitignore" ]
+
 private def validatePathPrefix (fieldName s : String) : Except String String := do
   match Path.canonicalize? s with
   | some _ => return s
   | none   => throw s!"Contract field `{fieldName}` contains invalid or unsafe path prefix: `{s}`"
+
+/-- Disprove-Hardening (Stage 0 Engine Audit):
+    Protected policy/ignore files (`.vouchd.json`, `.vouchdignore`, `.gitignore`)
+    can NEVER be added to `ignoredPrefixes` inside the Lean 4 binary. -/
+private def validateIgnoredPrefix (fieldName s : String) : Except String String := do
+  match Path.canonicalize? s with
+  | none => throw s!"Contract field `{fieldName}` contains invalid or unsafe path prefix: `{s}`"
+  | some norm =>
+    if protectedPolicyPrefixes.contains norm.toLower then
+      throw s!"Contract field `{fieldName}` cannot ignore protected policy file: `{s}`"
+    return s
 
 private def allowedContractKeys : List String :=
   [ "taskTitle", "allowedDir", "offlineOnly", "allowedHosts"
@@ -169,7 +191,7 @@ def parseContract (j : Json) : Except String TaskContract := do
   let ignoredRaw       ← parseOptFieldDefault kvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
   let mut ignoredPrefixes : List String := []
   for pref in ignoredRaw do
-    let validPref ← validatePathPrefix "ignoredPrefixes" pref
+    let validPref ← validateIgnoredPrefix "ignoredPrefixes" pref
     ignoredPrefixes := validPref :: ignoredPrefixes
   return {
     taskTitle         := taskTitle
@@ -337,10 +359,12 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
   | none =>
     let claimsJson := (lookupKey? topKvs "claims").getD (Json.arr #[])
     let claims ← parseArrayWith parseClaim claimsJson
+    if claims.isEmpty && !hasChain && optPostFs.isNone then
+      throw "Vacuous verification rejected: `claims` is empty with neither hash-chain `records` nor `postSnapshot` disk check"
     let topIgnoredRaw ← parseOptFieldDefault topKvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
     let mut ignoredAcc : List String := []
     for pref in topIgnoredRaw do
-      let validPref ← validatePathPrefix "ignoredPrefixes" pref
+      let validPref ← validateIgnoredPrefix "ignoredPrefixes" pref
       ignoredAcc := validPref :: ignoredAcc
     let ignoredPrefixes := ignoredAcc.reverse
     let d := buildDigestFrom preFs trace

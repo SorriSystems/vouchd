@@ -175,4 +175,43 @@ def allSuitesPassing (t : Trace) : Bool :=
 def totalTestsPassed (t : Trace) : Nat :=
   sumSuiteStatusPassed (latestSuiteStatus t)
 
+/-- Step per-suite latest execution index (`seq`) for multi-suite temporal freshness. -/
+@[inline] def stepSuiteLastIdx (m : Std.HashMap String Nat) (idx : Nat) :
+    ActionEvent → Std.HashMap String Nat
+  | .testRun suite _ _ => m.insert suite idx
+  | _ => m
+
+def latestSuiteIdxAux (idx : Nat) (m : Std.HashMap String Nat) : Trace → Std.HashMap String Nat
+  | [] => m
+  | e :: rest => latestSuiteIdxAux (idx + 1) (stepSuiteLastIdx m idx e) rest
+
+def latestSuiteIdx (t : Trace) : Std.HashMap String Nat :=
+  latestSuiteIdxAux 0 ∅ t
+
+/-- True iff EVERY recorded test suite's latest run occurred strictly AFTER `mutIdx`.
+    Defeats multi-suite freshness bypasses where an agent runs suite A before editing
+    and only re-runs a tiny suite B after editing. -/
+def allSuitesAfterIdx (m : Std.HashMap String Nat) (mutIdx : Nat) : Bool :=
+  m.keys.all fun k =>
+    match m[k]? with
+    | some idx => decide (idx > mutIdx)
+    | none     => true
+
+theorem allSuitesAfterIdx_eq_true_iff (m : Std.HashMap String Nat) (mutIdx : Nat) :
+    allSuitesAfterIdx m mutIdx = true ↔ ∀ (s : String) (idx : Nat), m[s]? = some idx → idx > mutIdx := by
+  unfold allSuitesAfterIdx
+  rw [List.all_eq_true]
+  constructor
+  · intro h s idx hs
+    have hmem : s ∈ m.keys := by
+      rw [Std.HashMap.mem_keys]
+      exact (Std.HashMap.getElem?_eq_some_iff.mp hs).1
+    have hres := h s hmem
+    rw [hs] at hres
+    exact of_decide_eq_true hres
+  · intro h k hk
+    cases hget : m[k]? with
+    | none => rfl
+    | some idx => exact decide_eq_true (h k idx hget)
+
 end Vouch

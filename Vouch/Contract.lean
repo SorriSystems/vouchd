@@ -49,19 +49,25 @@ def lastFailingTestIdx (t : Trace) : Option Nat :=
       go (idx + 1) acc' rest
   go 0 none t
 
-/-- Tests are fresh iff a clean passing test (`passed > 0 && failed == 0`) occurred strictly
-    AFTER BOTH the final file mutation AND any failing test run. -/
+/-- Tests are fresh iff:
+      1. A clean passing test (`passed > 0 && failed == 0`) exists at `p`,
+      2. EVERY recorded test suite in the trace is green in its latest run (`allSuitesPassing t`),
+      3. `p` occurred strictly AFTER any failing test run, AND
+      4. When any file mutation occurred at `m`, BOTH `p > m` AND every recorded test suite
+         re-ran strictly AFTER `m` (`allSuitesAfterIdx (latestSuiteIdx t) m`).
+    Disprove-Hardening (Stage 0 Engine Audit): closes both multi-suite stale-test bypasses
+    (unfixed failing suite masked by unrelated green suite; pre-edit suite left un-retested). -/
 def testsFreshAfterEdits (t : Trace) : Bool :=
   match lastPassingTestIdx t with
   | none => false
   | some p =>
     let afterEdit := match lastFileMutationIdx t with
       | none   => true
-      | some m => p > m
+      | some m => decide (p > m) && allSuitesAfterIdx (latestSuiteIdx t) m
     let afterFail := match lastFailingTestIdx t with
       | none   => true
-      | some f => p > f
-    afterEdit && afterFail
+      | some f => decide (p > f)
+    allSuitesPassing t && afterEdit && afterFail
 
 /-- Unified hardened sandbox escape predicate (`Types.eventEscapesDir` = `Path.isStrictlyWithin`). -/
 abbrev eventEscapesDirStrict (dirPrefix : String) : ActionEvent → Bool :=
@@ -293,7 +299,38 @@ theorem testsFresh_rejects_pass_then_fail (preFs : World.AssocFs) :
     evalPolicyOp preFs
       [.testRun "u" 5 0, .testRun "u" 0 5]
       .assertTestsFresh = false := by
-  dsimp only [evalPolicyOp]
-  decide
+  dsimp only [evalPolicyOp, testsFreshAfterEdits, lastPassingTestIdx, lastPassingTestIdx.go,
+              lastFileMutationIdx, lastFileMutationIdx.go, lastFailingTestIdx, lastFailingTestIdx.go,
+              isFileMutationEvent, testEventFailed]
+  simp
+
+/-- Disprove-Hardening Soundness Theorem 1:
+    `testsFreshAfterEdits t = true` GUARANTEES `allSuitesPassing t = true` —
+    no unfixed failing test suite can ever be masked by running an unrelated passing suite. -/
+theorem testsFreshAfterEdits_implies_allSuitesPassing (t : Trace)
+    (h : testsFreshAfterEdits t = true) :
+    allSuitesPassing t = true := by
+  unfold testsFreshAfterEdits at h
+  cases hp : lastPassingTestIdx t with
+  | none => rw [hp] at h; cases h
+  | some p =>
+    rw [hp] at h
+    simp only [Bool.and_eq_true] at h
+    exact h.1.1
+
+/-- Disprove-Hardening Soundness Theorem 2:
+    `testsFreshAfterEdits t = true` GUARANTEES that whenever any file mutation occurred at `m`,
+    EVERY recorded test suite's latest run occurred strictly AFTER `m`. -/
+theorem testsFreshAfterEdits_implies_allSuitesAfterMut (t : Trace) (m : Nat)
+    (h : testsFreshAfterEdits t = true)
+    (hmut : lastFileMutationIdx t = some m) :
+    ∀ (s : String) (idx : Nat), (latestSuiteIdx t)[s]? = some idx → idx > m := by
+  unfold testsFreshAfterEdits at h
+  cases hp : lastPassingTestIdx t with
+  | none => rw [hp] at h; cases h
+  | some p =>
+    rw [hp, hmut] at h
+    simp only [Bool.and_eq_true] at h
+    exact (allSuitesAfterIdx_eq_true_iff (latestSuiteIdx t) m).mp h.1.2.2
 
 end Vouch

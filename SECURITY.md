@@ -4,7 +4,7 @@ This document draws the exact boundary between what is **mathematically proved i
 
 ## 1. Mathematically Proved in the Lean 4 Kernel (Removed from TCB)
 
-Enforced on every build via [Vouch/HygieneCheck.lean](./Vouch/HygieneCheck.lean) (`162` genuine hand-authored core theorems + `20` example theorems = `182` total, `0 sorry`, `0 native_decide`, `0` panicking `!` indexing, `0` opaque/partial/unsafe defs, `0` custom axioms, `0` user `extern`/`implemented_by` overrides, exact-index proof linkage on all `9/9` `ReportMetrics` and `9/9` `ProvedEnglishReport` fields, strictly `[propext, Classical.choice, Quot.sound]`):
+Enforced on every build via [Vouch/HygieneCheck.lean](./Vouch/HygieneCheck.lean) (`167` genuine hand-authored core theorems + `22` example theorems = `189` total, `0 sorry`, `0 native_decide`, `0` panicking `!` indexing, `0` opaque/partial/unsafe defs, `0` custom axioms, `0` user `extern`/`implemented_by` overrides, exact-index proof linkage on all `9/9` `ReportMetrics` and `9/9` `ProvedEnglishReport` fields, strictly `[propext, Classical.choice, Quot.sound]`):
 
 1. **Certified Contract Compiler & Optimizer (`Vouch/Contract.lean`):**
    - `evalIR_optimize_eq`: `dedupOps` and `pruneSubsumedHosts` preserve exact verification semantics over every `(preFs, trace, ir)`.
