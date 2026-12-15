@@ -181,8 +181,9 @@ def computeDiskDiffs (ignored : List String) (d : TraceDigest)
   match optPostFs with
   | none => []
   | some postFs =>
-    let editDiffs := d.editDiffsRev.reverse.filter (fun df => !World.isIgnoredPath ignored (World.diffPath df))
-    editDiffs ++ World.reconcileSnapshotsIgnoring ignored d.finalFs postFs
+    let compiled := World.compilePrefixes ignored
+    let editDiffs := d.editDiffsRev.reverse.filter (fun df => !World.isIgnoredPathCompiled compiled (World.diffPath df))
+    editDiffs ++ World.reconcileSnapshotsCompiled compiled d.finalFs postFs
 
 /-- Compile a `TaskContract` + `(preFs, trace, optPostFs)` + chain status into a certified
     human-readable English report using the optimized O(N) proof engine. -/

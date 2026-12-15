@@ -159,30 +159,69 @@ def checkEditTransitionsAux (fs : AssocFs) : Trace → List ReconciliationDiff
 def isIgnoredPath (ignoredPrefixes : List String) (k : String) : Bool :=
   ignoredPrefixes.any (fun pref => Path.isStrictlyWithin pref k)
 
-/-- Filter pre-edit transition violations to non-ignored paths. -/
+/-- Pre-canonicalized ignore prefix (Bounty E3): compiled once per reconciliation pass
+    so 5k-file disk diffs never re-canonicalize `ignoredPrefixes` inside the inner key loop. -/
+structure CompiledPrefix where
+  segs        : List (List Char)
+  strictChild : Bool
+  deriving Repr, DecidableEq
+
+/-- Compile a raw ignore prefix once via `Path.canonicalSegments?` and `Path.hasTrailingSlash`. -/
+def compilePrefix? (dirPrefix : String) : Option CompiledPrefix :=
+  match Path.canonicalSegments? dirPrefix with
+  | some dSegs => some { segs := dSegs, strictChild := Path.hasTrailingSlash dirPrefix }
+  | none       => none
+
+/-- Pre-canonicalize all valid ignore prefixes once before scanning workspace keys. -/
+def compilePrefixes (prefixes : List String) : List CompiledPrefix :=
+  prefixes.filterMap compilePrefix?
+
+@[inline] def matchesCompiledPrefix (cp : CompiledPrefix) (pSegs : List (List Char)) : Bool :=
+  if cp.strictChild then
+    Path.segsHasPrefix cp.segs pSegs && decide (pSegs.length > cp.segs.length)
+  else
+    Path.segsHasPrefix cp.segs pSegs
+
+/-- Fast pre-canonicalized ignore check: returns `false` in O(1) when `compiled` is empty,
+    canonicalizes `k` at most ONCE, and compares directly against pre-parsed prefix segments. -/
+def isIgnoredPathCompiled (compiled : List CompiledPrefix) (k : String) : Bool :=
+  if compiled.isEmpty then
+    false
+  else
+    match Path.canonicalSegments? k with
+    | none       => false
+    | some pSegs => compiled.any (fun cp => matchesCompiledPrefix cp pSegs)
+
+/-- Filter pre-edit transition violations to non-ignored paths using pre-canonicalized prefixes. -/
 def checkEditTransitionsIgnoring (ignoredPrefixes : List String) (pre : AssocFs) (t : Trace) :
     List ReconciliationDiff :=
-  (checkEditTransitionsAux pre t).filter (fun d => !isIgnoredPath ignoredPrefixes (diffPath d))
+  let compiled := compilePrefixes ignoredPrefixes
+  (checkEditTransitionsAux pre t).filter (fun d => !isIgnoredPathCompiled compiled (diffPath d))
 
 /-- O(N) two-pass reconciliation over `expected.keys` (catches deletes & modifies)
-    and `actual.keys` not in `expected` (catches unattested creates), skipping only
-    explicitly declared `ignoredPrefixes` (e.g. `dist/`, `target/`). -/
-def reconcileSnapshotsIgnoring (ignoredPrefixes : List String) (expected actual : AssocFs) :
+    and `actual.keys` not in `expected` (catches unattested creates), using pre-canonicalized
+    `compiled` ignore prefixes. -/
+def reconcileSnapshotsCompiled (compiled : List CompiledPrefix) (expected actual : AssocFs) :
     List ReconciliationDiff :=
   let expDiffs := expected.keys.filterMap fun k =>
-    if isIgnoredPath ignoredPrefixes k then none
+    if isIgnoredPathCompiled compiled k then none
     else
       match expected[k]?, actual[k]? with
       | some exp, none     => some (.unattestedDelete k exp)
       | some exp, some act => if exp == act then none else some (.unattestedModify k exp act)
       | none, _            => none
   let createDiffs := actual.keys.filterMap fun k =>
-    if isIgnoredPath ignoredPrefixes k then none
+    if isIgnoredPathCompiled compiled k then none
     else
       match expected[k]?, actual[k]? with
       | none, some act => some (.unattestedCreate k act)
       | _, _           => none
   expDiffs ++ createDiffs
+
+/-- O(N) two-pass reconciliation compiling `ignoredPrefixes` once before scanning keys. -/
+def reconcileSnapshotsIgnoring (ignoredPrefixes : List String) (expected actual : AssocFs) :
+    List ReconciliationDiff :=
+  reconcileSnapshotsCompiled (compilePrefixes ignoredPrefixes) expected actual
 
 def reconcileSnapshots (expected actual : AssocFs) : List ReconciliationDiff :=
   reconcileSnapshotsIgnoring [] expected actual
@@ -290,13 +329,91 @@ private theorem mem_keys_of_getElem?_some (m : AssocFs) (k v : String) (h : m[k]
   rw [Std.HashMap.mem_keys]
   exact (Std.HashMap.getElem?_eq_some_iff.mp h).1
 
+private theorem isStrictlyWithin_eq_compiled (pref k : String) (pSegs : List (List Char))
+    (hk : Path.canonicalSegments? k = some pSegs) :
+    Path.isStrictlyWithin pref k =
+      match compilePrefix? pref with
+      | some cp => matchesCompiledPrefix cp pSegs
+      | none    => false := by
+  unfold Path.isStrictlyWithin compilePrefix? matchesCompiledPrefix
+  rw [hk]
+  cases Path.canonicalSegments? pref with
+  | none => rfl
+  | some dSegs => rfl
+
+private theorem filterMap_compilePrefixes_any (ignored : List String) (k : String)
+    (pSegs : List (List Char)) (hk : Path.canonicalSegments? k = some pSegs) :
+    (compilePrefixes ignored).any (fun cp => matchesCompiledPrefix cp pSegs) =
+    ignored.any (fun pref => Path.isStrictlyWithin pref k) := by
+  induction ignored with
+  | nil => rfl
+  | cons pref rest ih =>
+    unfold compilePrefixes
+    simp only [List.filterMap_cons, List.any_cons]
+    rw [isStrictlyWithin_eq_compiled pref k pSegs hk]
+    cases hc : compilePrefix? pref with
+    | none =>
+      simp [compilePrefixes] at ih ⊢
+      exact ih
+    | some cp =>
+      simp only [List.any_cons]
+      unfold compilePrefixes at ih
+      rw [ih]
+
+private theorem isStrictlyWithin_of_canon_none (pref k : String)
+    (hk : Path.canonicalSegments? k = none) :
+    Path.isStrictlyWithin pref k = false := by
+  unfold Path.isStrictlyWithin
+  rw [hk]
+  cases Path.canonicalSegments? pref <;> rfl
+
+private theorem any_isStrictlyWithin_of_canon_none (ignored : List String) (k : String)
+    (hk : Path.canonicalSegments? k = none) :
+    ignored.any (fun pref => Path.isStrictlyWithin pref k) = false := by
+  induction ignored with
+  | nil => rfl
+  | cons pref rest ih =>
+    rw [List.any_cons, isStrictlyWithin_of_canon_none pref k hk, Bool.false_or, ih]
+
+/-- Equivalence Theorem (Bounty E3): pre-canonicalized `isIgnoredPathCompiled` agrees
+    bit-for-bit with declarative `isIgnoredPath` for EVERY prefix list and EVERY path `k`. -/
+theorem isIgnoredPathCompiled_eq (ignored : List String) (k : String) :
+    isIgnoredPathCompiled (compilePrefixes ignored) k = isIgnoredPath ignored k := by
+  unfold isIgnoredPathCompiled isIgnoredPath
+  cases hcomp : compilePrefixes ignored with
+  | nil =>
+    simp only [List.isEmpty_nil, ↓reduceIte]
+    cases hk : Path.canonicalSegments? k with
+    | none =>
+      exact (any_isStrictlyWithin_of_canon_none ignored k hk).symm
+    | some pSegs =>
+      have h := filterMap_compilePrefixes_any ignored k pSegs hk
+      rw [hcomp] at h
+      exact h
+  | cons cp restComp =>
+    simp only [List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+    cases hk : Path.canonicalSegments? k with
+    | none =>
+      exact (any_isStrictlyWithin_of_canon_none ignored k hk).symm
+    | some pSegs =>
+      have h := filterMap_compilePrefixes_any ignored k pSegs hk
+      rw [hcomp] at h
+      exact h
+
+/-- Pre-canonicalized reconciliation equivalence: `reconcileSnapshotsCompiled (compilePrefixes ignored)`
+    produces the exact same diff list as `reconcileSnapshotsIgnoring ignored`. -/
+theorem reconcileSnapshotsCompiled_eq (ignored : List String) (expected actual : AssocFs) :
+    reconcileSnapshotsCompiled (compilePrefixes ignored) expected actual =
+    reconcileSnapshotsIgnoring ignored expected actual := rfl
+
 /-- MASTER O(N) RECONCILIATION SOUNDNESS & COMPLETENESS THEOREM (WITH IGNORED BUILD PREFIXES):
     `reconcileWorldIgnoring ignored pre t post = []` IF AND ONLY IF at EVERY non-ignored path `k`,
     `runWorld (assocToMap pre) t k = post[k]?`! -/
 theorem reconcileWorldIgnoring_empty_iff_eq (ignored : List String) (pre : AssocFs) (t : Trace) (post : AssocFs) :
     reconcileWorldIgnoring ignored pre t post = [] ↔
     ∀ k : String, isIgnoredPath ignored k = false → runWorld (assocToMap pre) t k = assocLookup post k := by
-  unfold reconcileWorldIgnoring reconcileSnapshotsIgnoring
+  unfold reconcileWorldIgnoring reconcileSnapshotsIgnoring reconcileSnapshotsCompiled
+  simp only [isIgnoredPathCompiled_eq]
   rw [← runAssocWorld_equiv pre t]
   generalize runAssocWorld pre t = exp
   constructor

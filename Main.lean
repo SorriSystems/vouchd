@@ -142,16 +142,17 @@ private def parseOptFieldDefault {α : Type} (kvs : List (String × Json)) (k : 
   | none   => return dft
 
 private def protectedPolicyPrefixes : List String :=
-  [ ".vouchd.json", ".vouchdignore", ".gitignore" ]
+  [ ".vouchd.json", ".vouchdignore", ".gitignore", ".cursorignore", ".geminiignore" ]
 
 private def validatePathPrefix (fieldName s : String) : Except String String := do
   match Path.canonicalize? s with
   | some _ => return s
   | none   => throw s!"Contract field `{fieldName}` contains invalid or unsafe path prefix: `{s}`"
 
-/-- Disprove-Hardening (Stage 0 Engine Audit):
-    Protected policy/ignore files (`.vouchd.json`, `.vouchdignore`, `.gitignore`)
-    can NEVER be added to `ignoredPrefixes` inside the Lean 4 binary. -/
+/-- Disprove-Hardening (Stage 0 Engine Audit + Apiiro late-2026 parity):
+    Protected policy/ignore files (`.vouchd.json`, `.vouchdignore`, `.gitignore`,
+    `.cursorignore`, `.geminiignore`) can NEVER be added to `ignoredPrefixes` inside
+    the Lean 4 binary. -/
 private def validateIgnoredPrefix (fieldName s : String) : Except String String := do
   match Path.canonicalize? s with
   | none => throw s!"Contract field `{fieldName}` contains invalid or unsafe path prefix: `{s}`"
