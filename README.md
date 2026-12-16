@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/SorriSystems/vouchd/releases/tag/v0.4.0"><img src="https://img.shields.io/badge/release-v0.4.0-2563EB?style=flat-square&labelColor=111114" alt="Release v0.4.0" /></a>
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-218_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="218 theorems, 0 sorry" /></a>
   <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.65_ms-111114?style=flat-square&labelColor=09090B" alt="0.65 ms warm eval" /></a>
@@ -145,8 +146,8 @@ lake build
 
 ### Testing & Release Transparency
 
-- **Verified Locally:** `59/59` `lake build` jobs (`218` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache + `6.24x` pre-canonicalized disk diff verified on Windows x64 (`Lean 4.36.0`).
-- **Cross-OS CI & Prebuilt Binaries (In Development):** GitHub Actions workflows ([`ci.yml`](.github/workflows/ci.yml) and [`release.yml`](.github/workflows/release.yml)) are configured for Ubuntu, macOS, and Windows; prebuilt release binaries + `SHA256SUMS.txt` publish once the first `v*` tag is cut.
+- **Verified Locally & Cross-OS CI:** `59/59` `lake build` jobs (`218` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache + `6.24x` pre-canonicalized disk diff verified across Ubuntu, macOS, and Windows (`Lean 4.36.0`).
+- **Prebuilt Release Binaries (`v0.4.0`):** Download prebuilt native binaries (`vouchd-linux-x64`, `vouchd-macos-arm64`, `vouchd-windows-x64.exe`) and verify against `SHA256SUMS.txt` on [GitHub Releases](https://github.com/SorriSystems/vouchd/releases/tag/v0.4.0) with zero Lean toolchain required.
 
 ### Building Custom Harnesses on Top of `--serve`
 

@@ -6,7 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
+- **First Prebuilt Cross-OS Binary Release (`v0.4.0`):** Published zero-compile native binaries (`vouchd-linux-x64`, `vouchd-macos-arm64`, `vouchd-windows-x64.exe`) and `SHA256SUMS.txt` via GitHub Releases (`release.yml`), bumping CLI `--version` to `vouchd v0.4.0 (Lean 4.36.0)`.
 - **Bounty E3 (Pre-Canonicalized `O(N)` Reconciliation, Single-Pass Secret Scanner & Ignore-File Parity):**
   - Pre-canonicalized `ignoredPrefixes` once per reconciliation pass (`CompiledPrefix`, `compilePrefixes`, `isIgnoredPathCompiled`, `reconcileSnapshotsCompiled`) in `Vouch/World.lean` and `Vouch/Narrative.lean` with machine-checked equivalence theorems (`isIgnoredPathCompiled_eq`, `reconcileSnapshotsCompiled_eq`), delivering a `6.24x` speedup on 5,000-file disk diffs with 13 default ignored prefixes (`527.2 ms` -> `84.5 ms`).
   - Rewrote `Vouch/Secrets.lean` as a single-pass head-character-dispatched scanner (`hasSecretMarkerAux`, `hasSecretMarkerAt`) with static pre-parsed `List Char` patterns proved bit-for-bit equivalent to the declarative multi-rule specification (`hasSecretMarker_eq_spec`, `hasSecretMarkerAux_eq_spec`), and added proved detectors + anti-false-positive theorems for Stripe (`sk_live_`/`rk_live_`), Slack (`xoxb-`/`xoxp-`), Google (`AIza`), and Hugging Face (`hf_`) alongside executable regressions in `Examples/SecretLeak.lean`.
