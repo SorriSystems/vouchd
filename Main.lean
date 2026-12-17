@@ -162,10 +162,16 @@ private def validateIgnoredPrefix (fieldName s : String) : Except String String 
     return s
 
 private def allowedContractKeys : List String :=
-  [ "taskTitle", "allowedDir", "offlineOnly", "allowedHosts"
+  [ "taskTitle", "allowedDir", "allowedDirs", "forbiddenPaths", "forbiddenCommands"
+  , "offlineOnly", "allowedHosts"
   , "forbidDeletes", "forbidSecrets", "maxFilesModified"
   , "requiredFiles", "requiredCommands", "minTestsPassed"
   , "requireFreshTests", "expectedActions", "ignoredPrefixes" ]
+
+private def validateCommandPattern (fieldName s : String) : Except String String := do
+  if (normalizeCommandText s).isEmpty then
+    throw s!"Contract field `{fieldName}` contains empty or whitespace-only command pattern"
+  return s
 
 /-- Fail-closed strict contract parser (Audit CRIT-1). -/
 def parseContract (j : Json) : Except String TaskContract := do
@@ -179,6 +185,21 @@ def parseContract (j : Json) : Except String TaskContract := do
   let allowedDir       ← match allowedDirRaw with
     | none   => pure none
     | some d => pure (some (← validatePathPrefix "allowedDir" d))
+  let allowedDirsRaw   ← parseOptFieldDefault kvs "allowedDirs" [] (parseArrayWith (·.getStr?))
+  let mut allowedDirsAcc : List String := []
+  for d in allowedDirsRaw do
+    let validDir ← validatePathPrefix "allowedDirs" d
+    allowedDirsAcc := validDir :: allowedDirsAcc
+  let forbiddenPathsRaw ← parseOptFieldDefault kvs "forbiddenPaths" [] (parseArrayWith (·.getStr?))
+  let mut forbiddenPathsAcc : List String := []
+  for fp in forbiddenPathsRaw do
+    let validFp ← validatePathPrefix "forbiddenPaths" fp
+    forbiddenPathsAcc := validFp :: forbiddenPathsAcc
+  let forbiddenCmdsRaw ← parseOptFieldDefault kvs "forbiddenCommands" [] (parseArrayWith (·.getStr?))
+  let mut forbiddenCmdsAcc : List String := []
+  for pat in forbiddenCmdsRaw do
+    let validPat ← validateCommandPattern "forbiddenCommands" pat
+    forbiddenCmdsAcc := validPat :: forbiddenCmdsAcc
   let offlineOnly      ← parseOptFieldDefault kvs "offlineOnly" false (·.getBool?)
   let allowedHosts     ← parseOptField kvs "allowedHosts" (parseArrayWith (·.getStr?))
   let forbidDeletes    ← parseOptFieldDefault kvs "forbidDeletes" true (·.getBool?)
@@ -197,6 +218,9 @@ def parseContract (j : Json) : Except String TaskContract := do
   return {
     taskTitle         := taskTitle
     allowedDir        := allowedDir
+    allowedDirs       := allowedDirsAcc.reverse
+    forbiddenPaths    := forbiddenPathsAcc.reverse
+    forbiddenCommands := forbiddenCmdsAcc.reverse
     offlineOnly       := offlineOnly
     allowedHosts      := allowedHosts
     forbidDeletes     := forbidDeletes

@@ -20,6 +20,8 @@ set +e
 RC_BYPASS=$?
 "$BIN" verify fixtures/stale-tests.json --json > build/stale-tests.out.json
 RC_STALE=$?
+"$BIN" verify fixtures/policy-scope-violation.json --json > build/policy-scope-violation.out.json
+RC_SCOPE=$?
 set -e
 
 if [ "$RC_BYPASS" -ne 2 ]; then
@@ -33,6 +35,12 @@ if [ "$RC_STALE" -ne 2 ]; then
   exit 1
 fi
 echo "  [PASS] fixtures/stale-tests.json -> exit 2 (REJECTED_CONTRACT_VIOLATED)"
+
+if [ "$RC_SCOPE" -ne 2 ]; then
+  echo "FAIL: expected exit code 2 for policy-scope-violation.json, got $RC_SCOPE" >&2
+  exit 1
+fi
+echo "  [PASS] fixtures/policy-scope-violation.json -> exit 2 (REJECTED_CONTRACT_VIOLATED)"
 
 echo "=== 3. Verify bit-for-bit reproducible JSON output across independent invocations ==="
 REPRO_DIR=$(mktemp -d)

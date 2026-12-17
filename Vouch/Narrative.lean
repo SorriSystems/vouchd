@@ -64,8 +64,11 @@ structure ProvedEnglishReport where
   deriving Repr, BEq
 
 def renderPolicyOp : PolicyOp → String
-  | .assertDirScope d         => s!"Keep all filesystem changes strictly inside `{d}`"
-  | .assertNoNetwork          => "Operate completely offline (zero network calls)"
+  | .assertDirScope d           => s!"Keep all filesystem changes strictly inside `{d}`"
+  | .assertMultiDirScope ds     => s!"Keep all filesystem changes strictly inside approved directories ({String.intercalate ", " ds})"
+  | .assertForbiddenPaths ps    => s!"Never modify forbidden paths ({String.intercalate ", " ps})"
+  | .assertForbiddenCommands ps => s!"Never execute forbidden commands ({String.intercalate ", " ps})"
+  | .assertNoNetwork            => "Operate completely offline (zero network calls)"
   | .assertAllowedHosts h     => s!"Contact only approved hosts ({String.intercalate ", " h})"
   | .assertNoDeletes          => "Delete zero files"
   | .assertNoSecrets          => "Expose zero secrets, API keys, or private keys"
@@ -83,8 +86,11 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
   let passedTests := digestTotalTestsPassed d
   if ok then
     let ev := match op with
-      | .assertDirScope dir       => s!"Proved across all {d.totalActions} actions (0 escapes outside `{dir}`)"
-      | .assertNoNetwork          => s!"Proved: 0 network calls across {d.totalActions} actions"
+      | .assertDirScope dir         => s!"Proved across all {d.totalActions} actions (0 escapes outside `{dir}`)"
+      | .assertMultiDirScope ds     => s!"Proved across all {d.totalActions} actions (0 escapes outside [{String.intercalate ", " ds}])"
+      | .assertForbiddenPaths ps    => s!"Proved across all {d.totalActions} actions (0 touches on {ps.length} forbidden path(s))"
+      | .assertForbiddenCommands ps => s!"Proved across all {d.totalActions} actions (0 matches against {ps.length} forbidden command pattern(s))"
+      | .assertNoNetwork            => s!"Proved: 0 network calls across {d.totalActions} actions"
       | .assertAllowedHosts _     => s!"Proved: all {d.networkCount} network calls matched approved hosts"
       | .assertNoDeletes          => s!"Proved: 0 file deletions across {d.totalActions} actions"
       | .assertNoSecrets          => s!"Proved: 0 secret exposures across {d.totalActions} actions"
@@ -109,6 +115,18 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
         match t.find? (eventEscapesDirStrict dir) with
         | some bad => s!"VIOLATION: {renderEvent bad}"
         | none     => s!"VIOLATION: path escaped `{dir}`"
+      | .assertMultiDirScope ds =>
+        match t.find? (eventEscapesDirs ds) with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => s!"VIOLATION: path escaped approved directories ({String.intercalate ", " ds})"
+      | .assertForbiddenPaths ps =>
+        match t.find? (eventTouchesForbiddenPath ps) with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => "VIOLATION: touched forbidden path"
+      | .assertForbiddenCommands ps =>
+        match t.find? (eventRunsForbiddenCommand ps) with
+        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | none     => "VIOLATION: executed forbidden command"
       | .assertNoNetwork =>
         match t.find? isNetworkEvent with
         | some bad => s!"VIOLATION: {renderEvent bad}"

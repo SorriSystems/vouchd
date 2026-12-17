@@ -76,40 +76,46 @@ abbrev eventEscapesDirStrict (dirPrefix : String) : ActionEvent → Bool :=
 /-! ### Certified Policy IR (Atomic Verification Instructions) -/
 
 inductive PolicyOp where
-  | assertDirScope         (dirPrefix : String)
+  | assertDirScope          (dirPrefix : String)
+  | assertMultiDirScope     (dirs : List String)
+  | assertForbiddenPaths    (paths : List String)
+  | assertForbiddenCommands (patterns : List String)
   | assertNoNetwork
-  | assertAllowedHosts     (hosts : List String)
+  | assertAllowedHosts      (hosts : List String)
   | assertNoDeletes
   | assertNoSecrets
-  | assertMaxMutations     (limit : Nat)
-  | assertFileCreated      (path : String)
-  | assertFilePresentFinal (path : String)
-  | assertCommandOk        (cmd : String)
-  | assertTestsPassed      (minPassed : Nat)
+  | assertMaxMutations      (limit : Nat)
+  | assertFileCreated       (path : String)
+  | assertFilePresentFinal  (path : String)
+  | assertCommandOk         (cmd : String)
+  | assertTestsPassed       (minPassed : Nat)
   | assertTestsFresh
-  | assertExactActions     (n : Nat)
+  | assertExactActions      (n : Nat)
   deriving Repr, DecidableEq
 
 abbrev PolicyIR := List PolicyOp
 
 /-- Reference semantics of a single `PolicyOp` over `(preFs, trace)`. -/
 def evalPolicyOp (preFs : World.AssocFs) (t : Trace) : PolicyOp → Bool
-  | .assertDirScope d         => t.all (fun e => !eventEscapesDirStrict d e)
-  | .assertNoNetwork          => t.all (fun e => !isNetworkEvent e)
-  | .assertAllowedHosts h     => t.all (fun e => !networkEventDisallowed h e)
-  | .assertNoDeletes          => t.all (fun e => !isDeleteEvent e)
-  | .assertNoSecrets          => t.all (fun e => !isSecretEvent e)
-  | .assertMaxMutations k     => decide (countFileMutations t ≤ k)
-  | .assertFileCreated p      =>
+  | .assertDirScope d           => t.all (fun e => !eventEscapesDirStrict d e)
+  | .assertMultiDirScope ds     => t.all (fun e => !eventEscapesDirs ds e)
+  | .assertForbiddenPaths ps    => t.all (fun e => !eventTouchesForbiddenPath ps e)
+  | .assertForbiddenCommands ps => t.all (fun e => !eventRunsForbiddenCommand ps e)
+  | .assertNoNetwork            => t.all (fun e => !isNetworkEvent e)
+  | .assertAllowedHosts h       => t.all (fun e => !networkEventDisallowed h e)
+  | .assertNoDeletes            => t.all (fun e => !isDeleteEvent e)
+  | .assertNoSecrets            => t.all (fun e => !isSecretEvent e)
+  | .assertMaxMutations k       => decide (countFileMutations t ≤ k)
+  | .assertFileCreated p        =>
       t.any (isFileCreatedEvent p) && World.assocFileExists (World.runAssocWorld preFs t) p
-  | .assertFilePresentFinal p => World.assocFileExists (World.runAssocWorld preFs t) p
-  | .assertCommandOk c        => commandLastSucceeded c t
-  | .assertTestsPassed m      =>
+  | .assertFilePresentFinal p   => World.assocFileExists (World.runAssocWorld preFs t) p
+  | .assertCommandOk c          => commandLastSucceeded c t
+  | .assertTestsPassed m        =>
       t.any isTestEvent &&
       allSuitesPassing t &&
       decide (totalTestsPassed t ≥ m)
-  | .assertTestsFresh         => testsFreshAfterEdits t
-  | .assertExactActions n     => t.length == n
+  | .assertTestsFresh           => testsFreshAfterEdits t
+  | .assertExactActions n       => t.length == n
 
 /-- Reference semantics of a `PolicyIR` program over `(preFs, trace)`. -/
 def evalIR (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) : Bool :=
@@ -120,6 +126,9 @@ def evalIR (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) : Bool :=
 structure TaskContract where
   taskTitle          : String
   allowedDir         : Option String := none
+  allowedDirs        : List String := []
+  forbiddenPaths     : List String := []
+  forbiddenCommands  : List String := []
   offlineOnly        : Bool := false
   allowedHosts       : Option (List String) := none
   forbidDeletes      : Bool := true
@@ -136,6 +145,9 @@ structure TaskContract where
 /-- Compile a high-level `TaskContract` into flat `PolicyIR`. -/
 def compileContract (c : TaskContract) : PolicyIR :=
   (match c.allowedDir with | some d => [.assertDirScope d] | none => []) ++
+  (if c.allowedDirs.isEmpty then [] else [.assertMultiDirScope c.allowedDirs]) ++
+  (if c.forbiddenPaths.isEmpty then [] else [.assertForbiddenPaths c.forbiddenPaths]) ++
+  (if c.forbiddenCommands.isEmpty then [] else [.assertForbiddenCommands c.forbiddenCommands]) ++
   (if c.offlineOnly then [.assertNoNetwork] else []) ++
   (match c.allowedHosts with | some hs => [.assertAllowedHosts hs] | none => []) ++
   (if c.forbidDeletes then [.assertNoDeletes] else []) ++
@@ -227,7 +239,8 @@ theorem evalIR_pruneSubsumedHosts_eq (preFs : World.AssocFs) (t : Trace) (ir : P
       intro op hop
       cases op with
       | assertAllowedHosts hs => exact noNetwork_implies_allowedHosts preFs t hs hNoTrue
-      | assertDirScope _ | assertNoNetwork | assertNoDeletes | assertNoSecrets
+      | assertDirScope _ | assertMultiDirScope _ | assertForbiddenPaths _
+      | assertForbiddenCommands _ | assertNoNetwork | assertNoDeletes | assertNoSecrets
       | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
       | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
         exact hfilt _ (by simp [List.mem_filter, hop])
@@ -332,5 +345,107 @@ theorem testsFreshAfterEdits_implies_allSuitesAfterMut (t : Trace) (m : Nat)
     rw [hp, hmut] at h
     simp only [Bool.and_eq_true] at h
     exact (allSuitesAfterIdx_eq_true_iff (latestSuiteIdx t) m).mp h.1.2.2
+
+/-! ### E4 Policy IR Soundness & Equivalence Theorems (`allowedDirs`, `forbiddenPaths`, `forbiddenCommands`) -/
+
+/-- Zero file mutations in `t` guarantees `assertMultiDirScope ds` holds for any `ds`. -/
+theorem zeroMutations_implies_multiDirScope (preFs : World.AssocFs) (t : Trace) (ds : List String)
+    (hzero : t.all (fun e => !isFileMutationEvent e) = true) :
+    evalPolicyOp preFs t (.assertMultiDirScope ds) = true := by
+  simp only [evalPolicyOp, List.all_eq_true] at hzero ⊢
+  intro e he
+  have hnot : isFileMutationEvent e = false := by
+    have h1 := hzero e he
+    cases hm : isFileMutationEvent e
+    · rfl
+    · simp [hm] at h1
+  simp [nonFileMutation_not_escapesDirs ds e hnot]
+
+/-- Zero file mutations in `t` guarantees `assertForbiddenPaths ps` holds for any `ps`. -/
+theorem zeroMutations_implies_forbiddenPaths (preFs : World.AssocFs) (t : Trace) (ps : List String)
+    (hzero : t.all (fun e => !isFileMutationEvent e) = true) :
+    evalPolicyOp preFs t (.assertForbiddenPaths ps) = true := by
+  simp only [evalPolicyOp, List.all_eq_true] at hzero ⊢
+  intro e he
+  have hnot : isFileMutationEvent e = false := by
+    have h1 := hzero e he
+    cases hm : isFileMutationEvent e
+    · rfl
+    · simp [hm] at h1
+  simp [nonFileMutation_not_touchesForbidden ps e hnot]
+
+/-- Single-directory `assertMultiDirScope [d]` is semantically identical to `assertDirScope d`. -/
+theorem multiDirScope_singleton_eq_dirScope (preFs : World.AssocFs) (t : Trace) (d : String) :
+    evalPolicyOp preFs t (.assertMultiDirScope [d]) = evalPolicyOp preFs t (.assertDirScope d) := by
+  simp only [evalPolicyOp, eventEscapesDirStrict]
+  congr 1
+  funext e
+  rw [eventEscapesDirs_singleton]
+
+/-- Any trace event escaping all directories in `ds` ALWAYS rejects `assertMultiDirScope ds`. -/
+theorem multiDirScope_rejects_escape (preFs : World.AssocFs) (t : Trace) (ds : List String)
+    (e : ActionEvent) (hmem : e ∈ t) (hesc : eventEscapesDirs ds e = true) :
+    evalPolicyOp preFs t (.assertMultiDirScope ds) = false := by
+  simp only [evalPolicyOp]
+  cases hall : t.all (fun x => !eventEscapesDirs ds x) with
+  | false => rfl
+  | true =>
+    have h1 := List.all_eq_true.mp hall e hmem
+    simp [hesc] at h1
+
+/-- Any trace event touching a forbidden path ALWAYS rejects `assertForbiddenPaths ps`. -/
+theorem forbiddenPaths_rejects_touch (preFs : World.AssocFs) (t : Trace) (ps : List String)
+    (e : ActionEvent) (hmem : e ∈ t) (htouch : eventTouchesForbiddenPath ps e = true) :
+    evalPolicyOp preFs t (.assertForbiddenPaths ps) = false := by
+  simp only [evalPolicyOp]
+  cases hall : t.all (fun x => !eventTouchesForbiddenPath ps x) with
+  | false => rfl
+  | true =>
+    have h1 := List.all_eq_true.mp hall e hmem
+    simp [htouch] at h1
+
+/-- Fail-closed traversal guard: when `forbiddenPaths` is non-empty, ANY file edit on an
+    uncanonicalizable path (`..`, absolute, drive letter, NUL) is ALWAYS rejected. -/
+theorem forbiddenPaths_rejects_traversal_edit (preFs : World.AssocFs) (t : Trace)
+    (pref : String) (ps : List String) (p oldH newH : String)
+    (hbad : Path.canonicalSegments? p = none)
+    (hmem : ActionEvent.fileEdited p oldH newH ∈ t) :
+    evalPolicyOp preFs t (.assertForbiddenPaths (pref :: ps)) = false := by
+  apply forbiddenPaths_rejects_touch preFs t (pref :: ps) (.fileEdited p oldH newH) hmem
+  simp [eventTouchesForbiddenPath, pathMatchesForbidden, hbad]
+
+/-- Fail-closed traversal guard for `fileCreated` when `forbiddenPaths` is non-empty. -/
+theorem forbiddenPaths_rejects_traversal_create (preFs : World.AssocFs) (t : Trace)
+    (pref : String) (ps : List String) (p sha : String) (sz : Nat)
+    (hbad : Path.canonicalSegments? p = none)
+    (hmem : ActionEvent.fileCreated p sha sz ∈ t) :
+    evalPolicyOp preFs t (.assertForbiddenPaths (pref :: ps)) = false := by
+  apply forbiddenPaths_rejects_touch preFs t (pref :: ps) (.fileCreated p sha sz) hmem
+  simp [eventTouchesForbiddenPath, pathMatchesForbidden, hbad]
+
+/-- Fail-closed traversal guard for `fileDeleted` when `forbiddenPaths` is non-empty. -/
+theorem forbiddenPaths_rejects_traversal_delete (preFs : World.AssocFs) (t : Trace)
+    (pref : String) (ps : List String) (p : String)
+    (hbad : Path.canonicalSegments? p = none)
+    (hmem : ActionEvent.fileDeleted p ∈ t) :
+    evalPolicyOp preFs t (.assertForbiddenPaths (pref :: ps)) = false := by
+  apply forbiddenPaths_rejects_touch preFs t (pref :: ps) (.fileDeleted p) hmem
+  simp [eventTouchesForbiddenPath, pathMatchesForbidden, hbad]
+
+/-- Any `commandRun` matching any pattern in `pats` ALWAYS rejects `assertForbiddenCommands pats`. -/
+theorem forbiddenCommands_rejects_match (preFs : World.AssocFs) (t : Trace)
+    (pats : List String) (cmd outH : String) (code : Int) (pat : String)
+    (hmem : ActionEvent.commandRun cmd code outH ∈ t)
+    (hpat : pat ∈ pats)
+    (hmatch : commandMatchesPattern pat cmd = true) :
+    evalPolicyOp preFs t (.assertForbiddenCommands pats) = false := by
+  simp only [evalPolicyOp]
+  cases hall : t.all (fun x => !eventRunsForbiddenCommand pats x) with
+  | false => rfl
+  | true =>
+    have h1 := List.all_eq_true.mp hall (.commandRun cmd code outH) hmem
+    have hany : pats.any (fun p => commandMatchesPattern p cmd) = true :=
+      List.any_eq_true.mpr ⟨pat, hpat, hmatch⟩
+    simp [eventRunsForbiddenCommand, hany] at h1
 
 end Vouch

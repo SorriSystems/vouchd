@@ -79,8 +79,17 @@ def buildDigest (t : Trace) : TraceDigest :=
     digestAllSuitesPassing d && afterEdit && afterFail
 
 def fastEvalOp (t : Trace) (d : TraceDigest) : PolicyOp → Bool
-  | .assertDirScope dir       => t.all (fun e => !eventEscapesDirStrict dir e)
-  | .assertNoNetwork          => d.networkCount == 0
+  | .assertDirScope dir         => t.all (fun e => !eventEscapesDirStrict dir e)
+  | .assertMultiDirScope ds     =>
+      if d.mutationCount == 0 then true
+      else t.all (fun e => !eventEscapesDirs ds e)
+  | .assertForbiddenPaths ps    =>
+      if d.mutationCount == 0 then true
+      else t.all (fun e => !eventTouchesForbiddenPath ps e)
+  | .assertForbiddenCommands ps =>
+      if ps.isEmpty then true
+      else t.all (fun e => !eventRunsForbiddenCommand ps e)
+  | .assertNoNetwork            => d.networkCount == 0
   | .assertAllowedHosts h     =>
       if d.networkCount == 0 then true
       else t.all (fun e => !networkEventDisallowed h e)
@@ -214,6 +223,11 @@ private theorem foldl_counter_zero_iff (pred : ActionEvent → Bool)
     · have hnz : ((proj d + 1) == 0) = false := by simp
       simp [hnz]
 
+theorem digest_mutationCount_zero_eq (preFs : World.AssocFs) (t : Trace) :
+    ((buildDigestFrom preFs t).mutationCount == 0) = t.all (fun e => !isFileMutationEvent e) := by
+  have h := foldl_counter_zero_iff isFileMutationEvent (·.mutationCount) (fun _ _ => rfl) t (initDigest preFs)
+  simpa [buildDigestFrom, initDigest] using h
+
 theorem digest_networkCount_zero_eq (preFs : World.AssocFs) (t : Trace) :
     ((buildDigestFrom preFs t).networkCount == 0) = t.all (fun e => !isNetworkEvent e) := by
   have h := foldl_counter_zero_iff isNetworkEvent (·.networkCount) (fun _ _ => rfl) t (initDigest preFs)
@@ -293,6 +307,36 @@ theorem fastEvalOp_eq_evalPolicyOp (preFs : World.AssocFs) (t : Trace) (op : Pol
     fastEvalOp t (buildDigestFrom preFs t) op = evalPolicyOp preFs t op := by
   cases op with
   | assertDirScope d => rfl
+  | assertMultiDirScope ds =>
+    unfold fastEvalOp
+    cases hmut : ((buildDigestFrom preFs t).mutationCount == 0) with
+    | true =>
+      simp only [↓reduceIte]
+      have hzero : t.all (fun e => !isFileMutationEvent e) = true := by
+        simpa [digest_mutationCount_zero_eq] using hmut
+      exact (zeroMutations_implies_multiDirScope preFs t ds hzero).symm
+    | false =>
+      simp [evalPolicyOp]
+  | assertForbiddenPaths ps =>
+    unfold fastEvalOp
+    cases hmut : ((buildDigestFrom preFs t).mutationCount == 0) with
+    | true =>
+      simp only [↓reduceIte]
+      have hzero : t.all (fun e => !isFileMutationEvent e) = true := by
+        simpa [digest_mutationCount_zero_eq] using hmut
+      exact (zeroMutations_implies_forbiddenPaths preFs t ps hzero).symm
+    | false =>
+      simp [evalPolicyOp]
+  | assertForbiddenCommands ps =>
+    cases ps with
+    | nil =>
+      simp only [fastEvalOp, evalPolicyOp, List.isEmpty_nil, ↓reduceIte]
+      symm
+      rw [List.all_eq_true]
+      intro e _
+      cases e <;> rfl
+    | cons p rest =>
+      simp [fastEvalOp, evalPolicyOp]
   | assertNoNetwork =>
     simpa [fastEvalOp, evalPolicyOp] using digest_networkCount_zero_eq preFs t
   | assertAllowedHosts hs =>

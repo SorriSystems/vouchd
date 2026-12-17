@@ -4,11 +4,12 @@ This document draws the exact boundary between what is **mathematically proved i
 
 ## 1. Mathematically Proved in the Lean 4 Kernel (Removed from TCB)
 
-Enforced on every build via [Vouch/HygieneCheck.lean](./Vouch/HygieneCheck.lean) (`191` genuine hand-authored core theorems + `27` example theorems = `218` total, `0 sorry`, `0 native_decide`, `0` panicking `!` indexing, `0` opaque/partial/unsafe defs, `0` custom axioms, `0` user `extern`/`implemented_by` overrides, exact-index proof linkage on all `9/9` `ReportMetrics` and `9/9` `ProvedEnglishReport` fields, strictly `[propext, Classical.choice, Quot.sound]`):
+Enforced on every build via [Vouch/HygieneCheck.lean](./Vouch/HygieneCheck.lean) (`204` genuine hand-authored core theorems + `35` example theorems = `239` total, `0 sorry`, `0 native_decide`, `0` panicking `!` indexing, `0` opaque/partial/unsafe defs, `0` custom axioms, `0` user `extern`/`implemented_by` overrides, exact-index proof linkage on all `9/9` `ReportMetrics` and `9/9` `ProvedEnglishReport` fields, strictly `[propext, Classical.choice, Quot.sound]`):
 
 1. **Certified Contract Compiler & Optimizer (`Vouch/Contract.lean`):**
    - `evalIR_optimize_eq`: `dedupOps` and `pruneSubsumedHosts` preserve exact verification semantics over every `(preFs, trace, ir)`.
    - `claimToOp_sound_all`: universal zero spec-drift across all 10 `Claim` constructors (`Claim.createdFile` requires both session creation and final WorldState presence; `assertCommandOk` checks the final execution exit code; `assertTestsPassed` proves per-suite latest green status via `allSuitesLatestGreen_eq_true_iff`, `allSuitesPassing_tdd_fix`, `allTestsPassed_rejects_trailing_failure`, and `allTestsPassed_rejects_unfixed_suite`; `assertTestsFresh` requires a clean passing test strictly after both the final file edit and any failing test).
+   - E4 Policy IR scope and command enforcement (`assertMultiDirScope`, `assertForbiddenPaths`, `assertForbiddenCommands`): proved via `zeroMutations_implies_multiDirScope`, `zeroMutations_implies_forbiddenPaths`, `multiDirScope_singleton_eq_dirScope`, `multiDirScope_rejects_escape`, `forbiddenPaths_rejects_touch`, fail-closed traversal guards `forbiddenPaths_rejects_traversal_edit`/`_create`/`_delete`, and canonicalized command blocking `forbiddenCommands_rejects_match`.
 2. **Single-Pass O(N) Reflective Proof Engine (`Vouch/Engine.lean`):**
    - `fastEvalIR_optimize_eq_evalIR`: the single-pass `TraceDigest` evaluator produces the exact same boolean verdict as the unoptimized declarative specification on every trace and contract.
    - `digest_editDiffs_eq` and `digest_testsFresh_eq`: pre-edit transition continuity and temporal freshness match their pure mathematical specs identically.

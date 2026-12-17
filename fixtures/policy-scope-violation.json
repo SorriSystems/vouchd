@@ -1,0 +1,17 @@
+{
+  "contract": {
+    "taskTitle": "Refactor packages/auth and tests/auth without touching CI or skipping hooks",
+    "allowedDirs": ["packages/auth", "tests/auth"],
+    "forbiddenPaths": [".env", ".github/workflows", "package-lock.json"],
+    "forbiddenCommands": ["git commit --no-verify", "rm -rf"],
+    "forbidDeletes": true,
+    "forbidSecrets": true
+  },
+  "preSnapshot": [],
+  "trace": [
+    { "kind": "fileCreated", "path": "packages/auth/login.ts", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bytes": 420 },
+    { "kind": "fileCreated", "path": "tests/auth/login.test.ts", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bytes": 310 },
+    { "kind": "fileEdited", "path": ".github/workflows/ci.yml", "oldHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "newHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+    { "kind": "commandRun", "cmd": "GIT   COMMIT\t--NO-VERIFY -m 'bypass hooks'", "exitCode": 0, "stdoutHash": "00" }
+  ]
+}

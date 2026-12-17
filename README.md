@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/SorriSystems/vouchd/releases/tag/v0.4.0"><img src="https://img.shields.io/badge/release-v0.4.0-2563EB?style=flat-square&labelColor=111114" alt="Release v0.4.0" /></a>
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
-  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-218_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="218 theorems, 0 sorry" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-239_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="239 theorems, 0 sorry" /></a>
   <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.65_ms-111114?style=flat-square&labelColor=09090B" alt="0.65 ms warm eval" /></a>
   <a href="https://sorri.world"><img src="https://img.shields.io/badge/site-sorri.world-2563EB?style=flat-square&labelColor=111114" alt="Website: sorri.world" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
@@ -62,9 +62,10 @@ Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace
       * O(N) pre-canonicalized reconcileWorldIgnoring (isIgnoredPathCompiled_eq, 6.24x faster w/ 13 prefixes)
    |
    v  Vouch.Contract + Vouch.Engine (Certified Policy IR Compiler & Optimizer)
-      * Compiles TaskContract & Claim clauses into atomic PolicyIR (claimToOp_sound_all)
+      * Compiles TaskContract & Claim clauses (including multi-root allowedDirs, fail-closed
+        forbiddenPaths, and canonicalized forbiddenCommands) into atomic PolicyIR
       * Proved-sound optimizer passes: dedupOps + pruneSubsumedHosts (evalIR_optimize_eq)
-      * Single-pass O(N) TraceDigest reflective evaluator (fastEvalIR_optimize_eq_evalIR)
+      * Single-pass O(N) TraceDigest reflective evaluator with O(1) short-circuits (fastEvalIR_optimize_eq_evalIR)
    |
    v  Vouch.English + Vouch.Narrative (Injective Plain-English Receipt Compiler)
       * Control-char-free injective ledger rendering (escapeChars_no_control, renderTraceReceipt_injective)
@@ -82,8 +83,9 @@ Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace
 | [`Examples.SecretLeak`](Examples/SecretLeak.lean) | `github_pat_rejected`, `aws_key_rejected`, `stripe_key_rejected`, `slack_token_rejected`, `google_api_key_rejected`, `huggingface_token_rejected`, `npm_config_env_allowed`, `hf_env_var_allowed` |
 | [`Examples.StaleTests`](Examples/StaleTests.lean) | `edit_after_test_rejected`, `pass_then_fail_rejected`, `rerun_after_edit_proved` |
 | [`Examples.ChainSecurity`](Examples/ChainSecurity.lean) | `cross_constructor_preimage_separated`, `distinct_seq_preimage_separated`, `incremental_multiturn_chain_sound` |
+| [`Examples.PolicyScope`](Examples/PolicyScope.lean) | `monorepo_multi_root_allowed`, `monorepo_escape_rejected`, `forbidden_workflow_rejected`, `forbidden_inside_allowed_dir_rejected`, `forbidden_path_traversal_rejected`, `forbidden_path_no_prefix_confusion`, `forbidden_command_exact_rejected`, `forbidden_command_obfuscated_rejected` |
 
-Runnable JSON CLI fixtures live in [`fixtures/`](fixtures/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`).
+Runnable JSON CLI fixtures live in [`fixtures/`](fixtures/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`, `policy-scope-violation.json`).
 
 ---
 
@@ -95,9 +97,9 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `native_decide` / `sorry` |
 |---|---:|---|---:|
-| Core Engine (`Vouch.*`, 13 modules) | **191** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| Executable Examples (`Examples.*`, 5 modules) | **27** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| **Total Repository** | **218** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+| Core Engine (`Vouch.*`, 13 modules) | **204** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| Executable Examples (`Examples.*`, 6 modules) | **35** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| **Total Repository** | **239** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
 
 ### What Is Proved vs. What Remains in the TCB
 

@@ -85,6 +85,74 @@ def eventEscapesDir (dirPrefix : String) : ActionEvent → Bool
   | .fileDeleted p     => !Path.isStrictlyWithin dirPrefix p
   | _                  => false
 
+/-- True iff `e` touches a filesystem path that is NOT strictly within ANY directory in `dirs`.
+    Empty `dirs` rejects every file mutation (fail-closed). Non-file events return `false`. -/
+def eventEscapesDirs (dirs : List String) : ActionEvent → Bool
+  | .fileCreated p _ _ => !(dirs.any (fun d => Path.isStrictlyWithin d p))
+  | .fileEdited  p _ _ => !(dirs.any (fun d => Path.isStrictlyWithin d p))
+  | .fileDeleted p     => !(dirs.any (fun d => Path.isStrictlyWithin d p))
+  | _                  => false
+
+/-- True iff `p` matches ANY forbidden path prefix in `forbidden`, OR fails canonicalization
+    (parent traversal `..`, absolute/UNC/drive paths, NUL/control chars) while `forbidden` is non-empty.
+    Fail-closed: prevents traversal bypasses such as `src/../.env` when `allowedDir` is not set. -/
+def pathMatchesForbidden (forbidden : List String) (p : String) : Bool :=
+  if forbidden.isEmpty then false
+  else
+    match Path.canonicalSegments? p with
+    | none   => true
+    | some _ => forbidden.any (fun pref => Path.isStrictlyWithin pref p)
+
+/-- True iff `e` creates, edits, or deletes a file at or inside any forbidden path prefix
+    (or uses an uncanonicalizable/traversal path while `forbidden` is non-empty). -/
+def eventTouchesForbiddenPath (forbidden : List String) : ActionEvent → Bool
+  | .fileCreated p _ _ => pathMatchesForbidden forbidden p
+  | .fileEdited  p _ _ => pathMatchesForbidden forbidden p
+  | .fileDeleted p     => pathMatchesForbidden forbidden p
+  | _                  => false
+
+/-- True iff `c` is ASCII whitespace (` `, `\t`, `\n`, `\r`). -/
+def isAsciiSpace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+/-- ASCII uppercase-to-lowercase conversion (total, kernel-reducible). -/
+def asciiLowerChar (c : Char) : Char :=
+  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+def normalizeCmdChars : Bool → List Char → List Char
+  | _, [] => []
+  | prevSpace, c :: rest =>
+    if isAsciiSpace c then
+      normalizeCmdChars true rest
+    else
+      let lc := asciiLowerChar c
+      if prevSpace then ' ' :: lc :: normalizeCmdChars false rest
+      else lc :: normalizeCmdChars false rest
+
+/-- Canonicalize command or forbidden-command pattern text: ASCII lowercase + collapse
+    contiguous whitespace into single `' '` + strip leading/trailing whitespace.
+    Defeats case-variation and extra-whitespace evasions (`GIT  COMMIT\t--NO-VERIFY`). -/
+def normalizeCommandText (s : String) : List Char :=
+  match normalizeCmdChars false s.toList with
+  | ' ' :: rest => rest
+  | other       => other
+
+/-- True iff `cmd` contains forbidden command pattern `pattern` after canonical
+    ASCII lowercasing and whitespace collapsing. Empty/whitespace-only patterns never match. -/
+def commandMatchesPattern (pattern cmd : String) : Bool :=
+  let pat := normalizeCommandText pattern
+  if pat.isEmpty then false
+  else Secrets.listContainsSublist pat (normalizeCommandText cmd)
+
+/-- True iff `e` is a `commandRun` whose command string matches any pattern in `patterns`. -/
+def eventRunsForbiddenCommand (patterns : List String) : ActionEvent → Bool
+  | .commandRun cmd _ _ => patterns.any (fun pat => commandMatchesPattern pat cmd)
+  | _                   => false
+
+theorem eventEscapesDirs_singleton (d : String) (e : ActionEvent) :
+    eventEscapesDirs [d] e = eventEscapesDir d e := by
+  cases e <;> simp [eventEscapesDirs, eventEscapesDir]
+
 def isNetworkEvent : ActionEvent → Bool
   | .networkCall _ _ _ => true
   | _                  => false
@@ -113,6 +181,16 @@ def isFileMutationEvent : ActionEvent → Bool
   | .fileEdited  _ _ _ => true
   | .fileDeleted _     => true
   | _                  => false
+
+theorem nonFileMutation_not_escapesDirs (dirs : List String) (e : ActionEvent)
+    (h : isFileMutationEvent e = false) :
+    eventEscapesDirs dirs e = false := by
+  cases e <;> simp [isFileMutationEvent, eventEscapesDirs] at h ⊢
+
+theorem nonFileMutation_not_touchesForbidden (forbidden : List String) (e : ActionEvent)
+    (h : isFileMutationEvent e = false) :
+    eventTouchesForbiddenPath forbidden e = false := by
+  cases e <;> simp [isFileMutationEvent, eventTouchesForbiddenPath] at h ⊢
 
 def countFileMutations (t : Trace) : Nat :=
   (t.filter isFileMutationEvent).length
