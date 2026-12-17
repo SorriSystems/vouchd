@@ -23,10 +23,13 @@ structure TraceDigest where
   testFailCount    : Nat := 0
   suiteStatus      : Std.HashMap String (Nat × Nat) := ∅
   suiteLastIdx     : Std.HashMap String Nat := ∅
-  lastMutIdx       : Option Nat := none
-  lastPassTestIdx  : Option Nat := none
-  lastFailTestIdx  : Option Nat := none
-  finalFs          : World.AssocFs := World.emptyFs
+  lastMutIdx           : Option Nat := none
+  lastPassTestIdx      : Option Nat := none
+  lastFailTestIdx      : Option Nat := none
+  lastLeanMutIdx       : Option Nat := none
+  lastPassLakeBuildIdx : Option Nat := none
+  lastFailLakeBuildIdx : Option Nat := none
+  finalFs              : World.AssocFs := World.emptyFs
   editDiffsRev     : List World.ReconciliationDiff := []
 
 @[inline] def initDigest (preFs : World.AssocFs) : TraceDigest :=
@@ -50,8 +53,11 @@ structure TraceDigest where
     lastPassTestIdx  := match e with
       | .testRun _ passed failed => if passed > 0 && failed == 0 then some idx else d.lastPassTestIdx
       | _ => d.lastPassTestIdx
-    lastFailTestIdx  := if testEventFailed e then some idx else d.lastFailTestIdx
-    finalFs          := World.stepAssocWorld d.finalFs e
+    lastFailTestIdx      := if testEventFailed e then some idx else d.lastFailTestIdx
+    lastLeanMutIdx       := if isLeanMutationEvent e then some idx else d.lastLeanMutIdx
+    lastPassLakeBuildIdx := if isPassingLakeBuildEvent e then some idx else d.lastPassLakeBuildIdx
+    lastFailLakeBuildIdx := if isFailingLakeBuildEvent e then some idx else d.lastFailLakeBuildIdx
+    finalFs              := World.stepAssocWorld d.finalFs e
     editDiffsRev     := editDiffsRev' }
 
 def buildDigestFrom (preFs : World.AssocFs) (t : Trace) : TraceDigest :=
@@ -78,6 +84,18 @@ def buildDigest (t : Trace) : TraceDigest :=
       | some f => decide (p > f)
     digestAllSuitesPassing d && afterEdit && afterFail
 
+@[inline] def digestCleanProofBuild (d : TraceDigest) : Bool :=
+  match d.lastPassLakeBuildIdx with
+  | none => false
+  | some b =>
+    let afterLeanEdit := match d.lastLeanMutIdx with
+      | none   => true
+      | some m => decide (b > m)
+    let afterFail := match d.lastFailLakeBuildIdx with
+      | none   => true
+      | some f => decide (b > f)
+    afterLeanEdit && afterFail
+
 def fastEvalOp (t : Trace) (d : TraceDigest) : PolicyOp → Bool
   | .assertDirScope dir         => t.all (fun e => !eventEscapesDirStrict dir e)
   | .assertMultiDirScope ds     =>
@@ -103,8 +121,9 @@ def fastEvalOp (t : Trace) (d : TraceDigest) : PolicyOp → Bool
       (d.testRunCount > 0) &&
       digestAllSuitesPassing d &&
       decide (digestTotalTestsPassed d ≥ m)
-  | .assertTestsFresh         => digestTestsFresh d
-  | .assertExactActions n     => d.totalActions == n
+  | .assertTestsFresh           => digestTestsFresh d
+  | .assertCleanProofBuild      => digestCleanProofBuild d
+  | .assertExactActions n       => d.totalActions == n
 
 def fastEvalIR (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) : Bool :=
   let d := buildDigestFrom preFs t
@@ -295,6 +314,34 @@ theorem digest_suiteLastIdx_eq (preFs : World.AssocFs) (t : Trace) :
     (buildDigestFrom preFs t).suiteLastIdx = latestSuiteIdx t := by
   simpa [buildDigestFrom, initDigest, latestSuiteIdx] using foldl_suiteLastIdx_eq t (initDigest preFs)
 
+private theorem foldl_lastLeanMutIdx_eq (t : Trace) (d : TraceDigest) :
+    (t.foldl digestStep d).lastLeanMutIdx = lastLeanMutationIdx.go d.totalActions d.lastLeanMutIdx t := by
+  induction t generalizing d with
+  | nil => rfl
+  | cons e rest ih =>
+    simp only [List.foldl_cons, lastLeanMutationIdx.go, ih, digestStep]
+
+private theorem foldl_lastPassLakeBuildIdx_eq (t : Trace) (d : TraceDigest) :
+    (t.foldl digestStep d).lastPassLakeBuildIdx = lastPassingLakeBuildIdx.go d.totalActions d.lastPassLakeBuildIdx t := by
+  induction t generalizing d with
+  | nil => rfl
+  | cons e rest ih =>
+    simp only [List.foldl_cons, lastPassingLakeBuildIdx.go, ih, digestStep]
+
+private theorem foldl_lastFailLakeBuildIdx_eq (t : Trace) (d : TraceDigest) :
+    (t.foldl digestStep d).lastFailLakeBuildIdx = lastFailingLakeBuildIdx.go d.totalActions d.lastFailLakeBuildIdx t := by
+  induction t generalizing d with
+  | nil => rfl
+  | cons e rest ih =>
+    simp only [List.foldl_cons, lastFailingLakeBuildIdx.go, ih, digestStep]
+
+theorem digest_cleanProofBuild_eq (preFs : World.AssocFs) (t : Trace) :
+    digestCleanProofBuild (buildDigestFrom preFs t) = proofBuildCleanAfterEdits t := by
+  unfold digestCleanProofBuild proofBuildCleanAfterEdits buildDigestFrom initDigest
+    lastPassingLakeBuildIdx lastLeanMutationIdx lastFailingLakeBuildIdx
+  rw [foldl_lastPassLakeBuildIdx_eq, foldl_lastLeanMutIdx_eq, foldl_lastFailLakeBuildIdx_eq]
+  rfl
+
 theorem digest_testsFresh_eq (preFs : World.AssocFs) (t : Trace) :
     digestTestsFresh (buildDigestFrom preFs t) = testsFreshAfterEdits t := by
   unfold digestTestsFresh testsFreshAfterEdits
@@ -365,6 +412,8 @@ theorem fastEvalOp_eq_evalPolicyOp (preFs : World.AssocFs) (t : Trace) (op : Pol
                digest_allSuitesPassing_eq, digest_totalTestsPassed_eq]
   | assertTestsFresh =>
     simpa [fastEvalOp, evalPolicyOp] using digest_testsFresh_eq preFs t
+  | assertCleanProofBuild =>
+    simpa [fastEvalOp, evalPolicyOp] using digest_cleanProofBuild_eq preFs t
   | assertExactActions n =>
     simp [fastEvalOp, evalPolicyOp, digest_totalActions_eq]
 

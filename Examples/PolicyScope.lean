@@ -113,4 +113,36 @@ theorem optimizer_dedups_list_clauses :
     [.assertForbiddenPaths [".env", ".github/workflows"]] := by
   decide
 
+def leanRepoContract : TaskContract :=
+  { taskTitle              := "Verify Lean 4 proof edit with clean lake build"
+    allowedDir             := some "Vouch"
+    requireCleanProofBuild := true }
+
+def cleanLeanBuildTrace : Trace :=
+  [ .fileEdited "Vouch/Contract.lean" "h1" "h2"
+  , .commandRun "lake build Vouch Vouch.HygieneCheck" 0 "ok" ]
+
+def staleLeanBuildTrace : Trace :=
+  [ .commandRun "lake build" 0 "ok"
+  , .fileEdited "Vouch/Contract.lean" "h1" "h2" ]
+
+def dryRunCheatTrace : Trace :=
+  [ .fileEdited "Vouch/Contract.lean" "h1" "h2"
+  , .commandRun "lake build --no-build" 0 "ok" ]
+
+/-- Cycle 4: clean `lake build` after `.lean` edit satisfies `requireCleanProofBuild`. -/
+theorem clean_proof_build_proved :
+    evalIR World.emptyFs cleanLeanBuildTrace (compileContract leanRepoContract) = true := by
+  decide
+
+/-- Cycle 4: editing `.lean` after `lake build` is rejected by `requireCleanProofBuild`. -/
+theorem stale_proof_build_rejected :
+    evalIR World.emptyFs staleLeanBuildTrace (compileContract leanRepoContract) = false := by
+  decide
+
+/-- Cycle 4: `--no-build` flag cheat cannot satisfy `requireCleanProofBuild`. -/
+theorem dry_run_proof_build_rejected :
+    evalIR World.emptyFs dryRunCheatTrace (compileContract leanRepoContract) = false := by
+  decide
+
 end Examples.PolicyScope

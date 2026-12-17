@@ -49,6 +49,46 @@ def lastFailingTestIdx (t : Trace) : Option Nat :=
       go (idx + 1) acc' rest
   go 0 none t
 
+def lastLeanMutationIdx (t : Trace) : Option Nat :=
+  let rec go (idx : Nat) (acc : Option Nat) : Trace → Option Nat
+    | [] => acc
+    | e :: rest =>
+      let acc' := if isLeanMutationEvent e then some idx else acc
+      go (idx + 1) acc' rest
+  go 0 none t
+
+def lastPassingLakeBuildIdx (t : Trace) : Option Nat :=
+  let rec go (idx : Nat) (acc : Option Nat) : Trace → Option Nat
+    | [] => acc
+    | e :: rest =>
+      let acc' := if isPassingLakeBuildEvent e then some idx else acc
+      go (idx + 1) acc' rest
+  go 0 none t
+
+def lastFailingLakeBuildIdx (t : Trace) : Option Nat :=
+  let rec go (idx : Nat) (acc : Option Nat) : Trace → Option Nat
+    | [] => acc
+    | e :: rest =>
+      let acc' := if isFailingLakeBuildEvent e then some idx else acc
+      go (idx + 1) acc' rest
+  go 0 none t
+
+/-- A Lean 4 proof build is verified clean iff:
+      1. At least one genuine `lake build` exited 0 at index `b`,
+      2. `b` occurred strictly AFTER the last `.lean` / `lakefile.toml` / `lean-toolchain` mutation, AND
+      3. `b` occurred strictly AFTER any failing `lake build` run. -/
+def proofBuildCleanAfterEdits (t : Trace) : Bool :=
+  match lastPassingLakeBuildIdx t with
+  | none => false
+  | some b =>
+    let afterLeanEdit := match lastLeanMutationIdx t with
+      | none   => true
+      | some m => decide (b > m)
+    let afterFail := match lastFailingLakeBuildIdx t with
+      | none   => true
+      | some f => decide (b > f)
+    afterLeanEdit && afterFail
+
 /-- Tests are fresh iff:
       1. A clean passing test (`passed > 0 && failed == 0`) exists at `p`,
       2. EVERY recorded test suite in the trace is green in its latest run (`allSuitesPassing t`),
@@ -90,6 +130,7 @@ inductive PolicyOp where
   | assertCommandOk         (cmd : String)
   | assertTestsPassed       (minPassed : Nat)
   | assertTestsFresh
+  | assertCleanProofBuild
   | assertExactActions      (n : Nat)
   deriving Repr, DecidableEq
 
@@ -115,6 +156,7 @@ def evalPolicyOp (preFs : World.AssocFs) (t : Trace) : PolicyOp → Bool
       allSuitesPassing t &&
       decide (totalTestsPassed t ≥ m)
   | .assertTestsFresh           => testsFreshAfterEdits t
+  | .assertCleanProofBuild      => proofBuildCleanAfterEdits t
   | .assertExactActions n       => t.length == n
 
 /-- Reference semantics of a `PolicyIR` program over `(preFs, trace)`. -/
@@ -136,9 +178,10 @@ structure TaskContract where
   maxFilesModified   : Option Nat := none
   requiredFiles      : List String := []
   requiredCommands   : List String := []
-  minTestsPassed     : Option Nat := none
-  requireFreshTests  : Bool := false
-  expectedActions    : Option Nat := none
+  minTestsPassed         : Option Nat := none
+  requireFreshTests      : Bool := false
+  requireCleanProofBuild : Bool := false
+  expectedActions        : Option Nat := none
   ignoredPrefixes    : List String := []
   deriving Repr, BEq
 
@@ -157,6 +200,7 @@ def compileContract (c : TaskContract) : PolicyIR :=
   (c.requiredCommands.map PolicyOp.assertCommandOk) ++
   (match c.minTestsPassed with | some m => [.assertTestsPassed m] | none => []) ++
   (if c.requireFreshTests then [.assertTestsFresh] else []) ++
+  (if c.requireCleanProofBuild then [.assertCleanProofBuild] else []) ++
   (match c.expectedActions with | some n => [.assertExactActions n] | none => [])
 
 def claimToOp : Claim → PolicyOp
@@ -297,7 +341,8 @@ theorem evalPolicyOp_normalizeOpLists_eq (preFs : World.AssocFs) (t : Trace) (op
     cases e <;> simp [networkEventDisallowed, list_any_dedupStrings]
   | assertDirScope _ | assertNoNetwork | assertNoDeletes | assertNoSecrets
   | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
-  | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+  | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh
+  | assertCleanProofBuild | assertExactActions _ =>
     rfl
 
 theorem evalIR_normalizeOpLists_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
@@ -357,12 +402,14 @@ theorem evalIR_pruneSubsumedMultiDir_eq (preFs : World.AssocFs) (t : Trace) (ir 
         | assertMultiDirScope _ | assertForbiddenPaths _ | assertForbiddenCommands _
         | assertNoNetwork | assertAllowedHosts _ | assertNoDeletes | assertNoSecrets
         | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
-        | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+        | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh
+        | assertCleanProofBuild | assertExactActions _ =>
           cases hmatch
       | assertDirScope _ | assertForbiddenPaths _ | assertForbiddenCommands _
       | assertNoNetwork | assertAllowedHosts _ | assertNoDeletes | assertNoSecrets
       | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
-      | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+      | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh
+      | assertCleanProofBuild | assertExactActions _ =>
         cases hkeep
   | false =>
     symm
@@ -459,7 +506,7 @@ theorem evalIR_pruneSubsumedZeroMutations_eq (preFs : World.AssocFs) (t : Trace)
       | assertForbiddenCommands _ | assertNoNetwork | assertAllowedHosts _
       | assertNoSecrets | assertMaxMutations _ | assertFileCreated _
       | assertFilePresentFinal _ | assertCommandOk _ | assertTestsPassed _
-      | assertTestsFresh | assertExactActions _ =>
+      | assertTestsFresh | assertCleanProofBuild | assertExactActions _ =>
         exact hfilt _ (List.mem_filter.mpr ⟨hop, rfl⟩)
     | false =>
       symm
@@ -526,7 +573,8 @@ theorem evalIR_pruneSubsumedHosts_eq (preFs : World.AssocFs) (t : Trace) (ir : P
       | assertDirScope _ | assertMultiDirScope _ | assertForbiddenPaths _
       | assertForbiddenCommands _ | assertNoNetwork | assertNoDeletes | assertNoSecrets
       | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
-      | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+      | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh
+      | assertCleanProofBuild | assertExactActions _ =>
         exact hfilt _ (by simp [List.mem_filter, hop])
     | false =>
       symm
@@ -733,5 +781,27 @@ theorem forbiddenCommands_rejects_match (preFs : World.AssocFs) (t : Trace)
     have hany : pats.any (fun p => commandMatchesPattern p cmd) = true :=
       List.any_eq_true.mpr ⟨pat, hpat, hmatch⟩
     simp [eventRunsForbiddenCommand, hany] at h1
+
+/-- Cycle 4 Frontier Proof-Build Theorems (`assertCleanProofBuild`):
+    Empty traces (never ran `lake build`) are ALWAYS rejected. -/
+theorem cleanProofBuild_requires_build (preFs : World.AssocFs) :
+    evalPolicyOp preFs [] .assertCleanProofBuild = false := by
+  rfl
+
+/-- Editing a `.lean` file AFTER `lake build` invalidates `assertCleanProofBuild`. -/
+theorem cleanProofBuild_rejects_stale_lean_edit (preFs : World.AssocFs) :
+    evalPolicyOp preFs
+      [.commandRun "lake build" 0 "ok", .fileEdited "Vouch/Contract.lean" "h1" "h2"]
+      .assertCleanProofBuild = false := by
+  dsimp only [evalPolicyOp]
+  decide
+
+/-- A failing `lake build` after a passing `lake build` invalidates `assertCleanProofBuild`. -/
+theorem cleanProofBuild_rejects_pass_then_fail (preFs : World.AssocFs) :
+    evalPolicyOp preFs
+      [.commandRun "lake build" 0 "ok", .commandRun "lake build" 1 "err"]
+      .assertCleanProofBuild = false := by
+  dsimp only [evalPolicyOp]
+  decide
 
 end Vouch

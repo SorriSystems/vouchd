@@ -149,6 +149,46 @@ def eventRunsForbiddenCommand (patterns : List String) : ActionEvent → Bool
   | .commandRun cmd _ _ => patterns.any (fun pat => commandMatchesPattern pat cmd)
   | _                   => false
 
+private def listEndsWith (suf xs : List Char) : Bool :=
+  Path.listHasPrefix suf.reverse xs.reverse
+
+/-- True iff path `p` refers to a Lean 4 source or toolchain/build manifest file
+    (`.lean`, `lakefile.toml`, `lakefile.lean`, `lean-toolchain`). -/
+def isLeanSourcePath (p : String) : Bool :=
+  let lower := (Path.canonicalizeOrRaw p).toList.map asciiLowerChar
+  listEndsWith ['.','l','e','a','n'] lower ||
+  lower == ['l','a','k','e','f','i','l','e','.','t','o','m','l'] ||
+  lower == ['l','e','a','n','-','t','o','o','l','c','h','a','i','n']
+
+/-- True iff `e` creates, edits, or deletes a Lean 4 source/manifest file. -/
+def isLeanMutationEvent : ActionEvent → Bool
+  | .fileCreated p _ _ => isLeanSourcePath p
+  | .fileEdited  p _ _ => isLeanSourcePath p
+  | .fileDeleted p     => isLeanSourcePath p
+  | _                  => false
+
+/-- True iff `cmd` is a genuine `lake build` invocation (canonicalized, excluding dry-run flags). -/
+def commandIsLakeBuild (cmd : String) : Bool :=
+  let norm := normalizeCommandText cmd
+  let patLakeBuild : List Char := ['l','a','k','e',' ','b','u','i','l','d']
+  let patDryRun    : List Char := ['-','-','d','r','y','-','r','u','n']
+  let patNoBuild   : List Char := ['-','-','n','o','-','b','u','i','l','d']
+  Path.listHasPrefix patLakeBuild norm &&
+  (match norm.drop patLakeBuild.length with
+   | [] => true
+   | ' ' :: _ => true
+   | _ => false) &&
+  !Secrets.listContainsSublist patDryRun norm &&
+  !Secrets.listContainsSublist patNoBuild norm
+
+def isPassingLakeBuildEvent : ActionEvent → Bool
+  | .commandRun cmd code _ => commandIsLakeBuild cmd && code == 0
+  | _                      => false
+
+def isFailingLakeBuildEvent : ActionEvent → Bool
+  | .commandRun cmd code _ => commandIsLakeBuild cmd && code != 0
+  | _                      => false
+
 theorem eventEscapesDirs_singleton (d : String) (e : ActionEvent) :
     eventEscapesDirs [d] e = eventEscapesDir d e := by
   cases e <;> simp [eventEscapesDirs, eventEscapesDir]

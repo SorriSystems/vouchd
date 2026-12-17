@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-17
+
+### Added
+- **Lean `v4.37.0` GA Toolchain Upgrade & Independent `.olean` Kernel Replayer (`Vouch/ReplayCheck.lean`):**
+  - Upgraded `lean-toolchain` to `leanprover/lean4:v4.37.0`, bumped `lakefile.toml` and `Main.lean` `--version` to `vouchd v0.4.2 (Lean 4.37.0)`.
+  - Added `Vouch/ReplayCheck.lean` (`lake exe replaycheck`) and wired it into `scripts/build-and-test.sh` and cross-OS CI to replay all compiled `.olean` constants (`Vouch`, `Examples`) through a fresh empty Lean `Kernel.Environment` via `Lean.Kernel.Environment.replay`.
+  - Updated `Vouch/Hygiene.lean` to filter Lean `v4.37.0`'s new auto-generated boilerplate suffixes (`.congr_eq_<N>`, `.ofNat_ctorIdx`) so theorem counts remain strictly honest.
+- **Lean Proof-Build Freshness Policy Clause (`PolicyOp.assertCleanProofBuild`):**
+  - Added `requireCleanProofBuild : Bool` to `TaskContract` and `PolicyOp.assertCleanProofBuild` across `Vouch/Types.lean`, `Vouch/Contract.lean`, `Vouch/Engine.lean`, `Vouch/Narrative.lean`, and `Main.lean`.
+  - Proved `cleanProofBuild_requires_build`, `cleanProofBuild_rejects_stale_lean_edit`, `cleanProofBuild_rejects_pass_then_fail`, and `digest_cleanProofBuild_eq` ensuring a genuine `lake build` (not `--dry-run`, `-n`, or `--help`) exited `0` strictly after the last `.lean` / `lakefile.toml` / `lean-toolchain` edit and any failed `lake build`.
+  - Added 3 kernel-checked examples in `Examples/PolicyScope.lean` (`clean_proof_build_proved`, `stale_proof_build_rejected`, `dry_run_proof_build_rejected`).
+  - Total repository proofs raised from `253` to `262` (`221` genuine hand-authored core + `41` public examples, `0 sorry`, strictly `[propext, Classical.choice, Quot.sound]`).
+
 ## [0.4.1] - 2026-12-16
 
 ### Added

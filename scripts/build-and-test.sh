@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== 1. Build Lean 4 proof kernel, HygieneCheck, Examples, and native verifier ==="
+echo "=== 1. Build Lean 4 proof kernel, HygieneCheck, Examples, native verifier & kernel replayer ==="
 lake build
+
+echo "=== 1b. Independent .olean kernel replay check (fresh empty Environment) ==="
+lake exe replaycheck
 
 BIN=".lake/build/bin/vouchd"
 if [ -x "${BIN}.exe" ]; then

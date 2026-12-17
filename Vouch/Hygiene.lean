@@ -33,12 +33,14 @@ private def isBoilerplateThm (userName : Name) : Bool :=
   s.endsWith ".injEq" ||
   s.endsWith ".sizeOf_spec" ||
   s.endsWith ".ctorIdx" ||
+  s.endsWith ".ofNat_ctorIdx" ||
   s.endsWith ".eq_def" ||
   s.endsWith ".induct" ||
   s.endsWith ".induct_unfolding" ||
   s.endsWith ".fun_cases" ||
   hasNumericSuffix s ".eq_" ||
   hasNumericSuffix s ".match_" ||
+  hasNumericSuffix s ".congr_eq_" ||
   (s.splitOn "._").length > 1
 
 private def containsFVar (fv : FVarId) (e : Expr) : Bool :=

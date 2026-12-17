@@ -77,8 +77,9 @@ def renderPolicyOp : PolicyOp → String
   | .assertFilePresentFinal p => s!"Ensure required deliverable `{p}` exists in final workspace"
   | .assertCommandOk c        => s!"Run `{c}` with final exit code 0"
   | .assertTestsPassed m      => s!"Pass at least {m} unique-suite tests with 0 failures"
-  | .assertTestsFresh         => "Run passing tests strictly after the final file edit and any failure"
-  | .assertExactActions n     => s!"Execute exactly {n} recorded actions (zero hidden work)"
+  | .assertTestsFresh           => "Run passing tests strictly after the final file edit and any failure"
+  | .assertCleanProofBuild      => "Run clean `lake build` (exit 0) strictly after the final Lean edit"
+  | .assertExactActions n       => s!"Execute exactly {n} recorded actions (zero hidden work)"
 
 def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProofLine :=
   let ok := fastEvalOp t d op
@@ -107,7 +108,12 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
           | some m, some p => s!"Proved: passing test at seq={p} ran strictly after last file edit at seq={m}"
           | none, some p   => s!"Proved: passing test at seq={p} with 0 file edits"
           | _, _           => "Proved fresh"
-      | .assertExactActions n     => s!"Proved: trace contains exactly {n} actions"
+      | .assertCleanProofBuild      =>
+          match d.lastLeanMutIdx, d.lastPassLakeBuildIdx with
+          | some m, some b => s!"Proved: clean `lake build` at seq={b} ran strictly after last Lean edit at seq={m}"
+          | none, some b   => s!"Proved: clean `lake build` at seq={b} with 0 Lean file edits"
+          | _, _           => "Proved clean proof build"
+      | .assertExactActions n       => s!"Proved: trace contains exactly {n} actions"
     { requirement := req, proved := true, evidence := ev }
   else
     let ev := match op with
@@ -188,6 +194,21 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
                 s!"VIOLATION: stale suite! One or more earlier test suites were NOT re-run after final edit at seq={m}"
           | some _, none, none =>
               "VIOLATION: tests not fresh"
+      | .assertCleanProofBuild =>
+        match d.lastPassLakeBuildIdx, d.lastLeanMutIdx, d.lastFailLakeBuildIdx with
+        | none, _, _ =>
+            "VIOLATION: no passing `lake build` execution exists in trace"
+        | some b, _, some f =>
+            if !(b > f) then
+              s!"VIOLATION: `lake build` failed at seq={f} AFTER last passing build at seq={b}"
+            else
+              match d.lastLeanMutIdx with
+              | some m => s!"VIOLATION: stale proof build! Lean file modified at seq={m} AFTER `lake build` at seq={b}"
+              | none   => "VIOLATION: proof build not clean"
+        | some b, some m, none =>
+            s!"VIOLATION: stale proof build! Lean file modified at seq={m} AFTER `lake build` at seq={b}"
+        | some _, none, none =>
+            "VIOLATION: proof build not clean"
       | .assertExactActions n =>
         s!"VIOLATION: trace has {d.totalActions} actions (expected {n})"
     { requirement := req, proved := false, evidence := ev }

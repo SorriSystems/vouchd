@@ -1,6 +1,6 @@
 name = "vouchd"
-version = "0.3.0"
-defaultTargets = ["Vouch", "Vouch.HygieneCheck", "Examples", "vouchd"]
+version = "0.4.2"
+defaultTargets = ["Vouch", "Vouch.HygieneCheck", "Examples", "vouchd", "replaycheck"]
 
 [[lean_lib]]
 name = "Vouch"
@@ -11,3 +11,7 @@ name = "Examples"
 [[lean_exe]]
 name = "vouchd"
 root = "Main"
+
+[[lean_exe]]
+name = "replaycheck"
+root = "Vouch.ReplayCheck"

@@ -5,9 +5,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SorriSystems/vouchd/releases/tag/v0.4.1"><img src="https://img.shields.io/badge/release-v0.4.1-2563EB?style=flat-square&labelColor=111114" alt="Release v0.4.1" /></a>
-  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.36.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.36.0" /></a>
-  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-253_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="253 theorems, 0 sorry" /></a>
+  <a href="https://github.com/SorriSystems/vouchd/releases/tag/v0.4.2"><img src="https://img.shields.io/badge/release-v0.4.2-2563EB?style=flat-square&labelColor=111114" alt="Release v0.4.2" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.37.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.37.0" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-262_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="262 theorems, 0 sorry" /></a>
   <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.65_ms-111114?style=flat-square&labelColor=09090B" alt="0.65 ms warm eval" /></a>
   <a href="https://sorri.world"><img src="https://img.shields.io/badge/site-sorri.world-2563EB?style=flat-square&labelColor=111114" alt="Website: sorri.world" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
@@ -62,8 +62,8 @@ Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace
       * O(N) pre-canonicalized reconcileWorldIgnoring (isIgnoredPathCompiled_eq, 6.24x faster w/ 13 prefixes)
    |
    v  Vouch.Contract + Vouch.Engine (Certified Policy IR Compiler & Optimizer)
-      * Compiles TaskContract & Claim clauses (including multi-root allowedDirs, fail-closed
-        forbiddenPaths, and canonicalized forbiddenCommands) into atomic PolicyIR
+      * Compiles TaskContract & Claim clauses (multi-root allowedDirs, fail-closed forbiddenPaths,
+        canonicalized forbiddenCommands, and Lean requireCleanProofBuild) into atomic PolicyIR
       * Proved-sound optimizer passes: normalizeOpLists + dedupOps + pruneSubsumedHosts +
         pruneSubsumedMultiDir + pruneSubsumedZeroMutations (evalIR_optimize_eq)
       * Single-pass O(N) TraceDigest reflective evaluator with O(1) short-circuits (fastEvalIR_optimize_eq_evalIR)
@@ -84,7 +84,7 @@ Host Agent Harness (JSON / NDJSON over stdin: TaskContract + preSnapshot + Trace
 | [`Examples.SecretLeak`](Examples/SecretLeak.lean) | `github_pat_rejected`, `aws_key_rejected`, `stripe_key_rejected`, `slack_token_rejected`, `google_api_key_rejected`, `huggingface_token_rejected`, `npm_config_env_allowed`, `hf_env_var_allowed` |
 | [`Examples.StaleTests`](Examples/StaleTests.lean) | `edit_after_test_rejected`, `pass_then_fail_rejected`, `rerun_after_edit_proved` |
 | [`Examples.ChainSecurity`](Examples/ChainSecurity.lean) | `cross_constructor_preimage_separated`, `distinct_seq_preimage_separated`, `incremental_multiturn_chain_sound` |
-| [`Examples.PolicyScope`](Examples/PolicyScope.lean) | `monorepo_multi_root_allowed`, `monorepo_escape_rejected`, `forbidden_workflow_rejected`, `forbidden_inside_allowed_dir_rejected`, `forbidden_path_traversal_rejected`, `forbidden_path_no_prefix_confusion`, `forbidden_command_exact_rejected`, `forbidden_command_obfuscated_rejected`, `optimizer_prunes_subsumed_multidir`, `optimizer_prunes_readonly_scope`, `optimizer_dedups_list_clauses` |
+| [`Examples.PolicyScope`](Examples/PolicyScope.lean) | `monorepo_multi_root_allowed`, `monorepo_escape_rejected`, `forbidden_workflow_rejected`, `forbidden_inside_allowed_dir_rejected`, `forbidden_path_traversal_rejected`, `forbidden_path_no_prefix_confusion`, `forbidden_command_exact_rejected`, `forbidden_command_obfuscated_rejected`, `optimizer_prunes_subsumed_multidir`, `optimizer_prunes_readonly_scope`, `optimizer_dedups_list_clauses`, `clean_proof_build_proved`, `stale_proof_build_rejected`, `dry_run_proof_build_rejected` |
 
 Runnable JSON CLI fixtures live in [`fixtures/`](fixtures/) (`honest-run.json`, `shell-bypass.json`, `stale-tests.json`, `policy-scope-violation.json`).
 
@@ -98,9 +98,9 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `native_decide` / `sorry` |
 |---|---:|---|---:|
-| Core Engine (`Vouch.*`, 13 modules) | **215** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| Executable Examples (`Examples.*`, 6 modules) | **38** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| **Total Repository** | **253** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+| Core Engine (`Vouch.*`, 14 modules) | **221** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| Executable Examples (`Examples.*`, 6 modules) | **41** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| **Total Repository** | **262** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
 
 ### What Is Proved vs. What Remains in the TCB
 
@@ -111,7 +111,7 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 | **World State & `O(N)` Disk Reconciliation** | **PROVED** | `runAssocWorld_equiv`, `isIgnoredPathCompiled_eq`, `reconcileWorldIgnoring_empty_iff_eq`, `shell_bypass_always_detected`, `edit_oldHash_mismatch_detected` ([`World.lean`](Vouch/World.lean)) |
 | **Policy IR Compiler, Optimizer & `O(N)` Engine** | **PROVED** | `claimToOp_sound_all`, `evalIR_optimize_eq`, `fastEvalIR_optimize_eq_evalIR`, `digest_testsFresh_eq` ([`Contract.lean`](Vouch/Contract.lean), [`Engine.lean`](Vouch/Engine.lean)) |
 | **Injective Plain-English Receipt Compiler** | **PROVED** | `escapeChars_no_control`, `renderTraceReceipt_injective`, `narrative_verdict_sound`, `narrative_metrics_sound`, `narrative_report_flags_sound` ([`English.lean`](Vouch/English.lean), [`Narrative.lean`](Vouch/Narrative.lean)) |
-| **JSON Parsing, CLI / `--serve` I/O & Host Capture** | **TCB (Explicit)** | Fail-closed JSON parser in [`Main.lean`](Main.lean), Lean 4 (`v4.36.0`) compiler, host snapshot harness, and OS container isolation (see [`SECURITY.md`](SECURITY.md)) |
+| **JSON Parsing, CLI / `--serve` I/O & Host Capture** | **TCB (Explicit)** | Fail-closed JSON parser in [`Main.lean`](Main.lean), Lean 4 (`v4.37.0`) compiler + independent `.olean` kernel replay (`lake exe replaycheck`), host snapshot harness, and OS container isolation (see [`SECURITY.md`](SECURITY.md)) |
 
 ---
 
@@ -129,7 +129,8 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 - [`Vouch/English.lean`](Vouch/English.lean) - Anti-spoofing control-char-free injective plain-English ledger renderer
 - [`Vouch/Narrative.lean`](Vouch/Narrative.lean) - Certified `ProvedEnglishReport` compiler with exact-index proof linkage
 - [`Vouch/Hygiene.lean`](Vouch/Hygiene.lean) & [`HygieneCheck.lean`](Vouch/HygieneCheck.lean) - Compile-time axiom, opacity, and proof-linkage auditor
-- [`Examples/`](Examples.lean) - Kernel-checked example contracts and proofs (`OfflineAgent`, `ShellBypass`, `SecretLeak`, `StaleTests`, `ChainSecurity`)
+- [`Vouch/ReplayCheck.lean`](Vouch/ReplayCheck.lean) - Independent `.olean` kernel replayer (`lake exe replaycheck`) re-verifying compiled constants in a fresh empty Lean `Kernel.Environment`
+- [`Examples/`](Examples.lean) - Kernel-checked example contracts and proofs (`OfflineAgent`, `ShellBypass`, `SecretLeak`, `StaleTests`, `ChainSecurity`, `PolicyScope`)
 - [`Main.lean`](Main.lean) - Native verifier CLI and persistent `--serve` NDJSON daemon
 - [`scripts/build-and-test.sh`](scripts/build-and-test.sh) - One-command build, fixture verification, reproducibility check, and `--serve` smoke test
 
@@ -137,10 +138,10 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 
 ## Build & Verify From Source
 
-Requires **Lean 4 (`v4.36.0`)** via `elan` (pinned in [lean-toolchain](lean-toolchain)).
+Requires **Lean 4 (`v4.37.0`)** via `elan` (pinned in [lean-toolchain](lean-toolchain)).
 
 ```bash
-# Build proof kernel, HygieneCheck, Examples, and native binary + run all fixture & reproducibility checks
+# Build proof kernel, HygieneCheck, Examples, native binary & replaycheck + run all fixture & reproducibility checks
 ./scripts/build-and-test.sh
 
 # Or build the Lean 4 workspace directly
@@ -149,8 +150,8 @@ lake build
 
 ### Testing & Release Transparency
 
-- **Verified Locally & Cross-OS CI:** `59/59` `lake build` jobs (`218` theorems, `0 sorry`, `0` warnings), all 3 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache + `6.24x` pre-canonicalized disk diff verified across Ubuntu, macOS, and Windows (`Lean 4.36.0`).
-- **Prebuilt Release Binaries (`v0.4.0`):** Download prebuilt native binaries (`vouchd-linux-x64`, `vouchd-macos-arm64`, `vouchd-windows-x64.exe`) and verify against `SHA256SUMS.txt` on [GitHub Releases](https://github.com/SorriSystems/vouchd/releases/tag/v0.4.0) with zero Lean toolchain required.
+- **Verified Locally & Cross-OS CI:** `69/69` `lake build` jobs (`262` theorems = `221` core + `41` examples, `0 sorry`, `0` warnings), independent `.olean` kernel replay (`lake exe replaycheck`, `99,978` constants replayed into a fresh empty kernel `Environment`), all 4 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`, `policy-scope-violation.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache + `6.24x` pre-canonicalized disk diff verified across Ubuntu, macOS, and Windows (`Lean 4.37.0`).
+- **Prebuilt Release Binaries (`v0.4.2`):** Download prebuilt native binaries (`vouchd-linux-x64`, `vouchd-macos-arm64`, `vouchd-windows-x64.exe`) and verify against `SHA256SUMS.txt` on [GitHub Releases](https://github.com/SorriSystems/vouchd/releases/tag/v0.4.2) with zero Lean toolchain required.
 
 ### Building Custom Harnesses on Top of `--serve`
 

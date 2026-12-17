@@ -166,7 +166,7 @@ private def allowedContractKeys : List String :=
   , "offlineOnly", "allowedHosts"
   , "forbidDeletes", "forbidSecrets", "maxFilesModified"
   , "requiredFiles", "requiredCommands", "minTestsPassed"
-  , "requireFreshTests", "expectedActions", "ignoredPrefixes" ]
+  , "requireFreshTests", "requireCleanProofBuild", "expectedActions", "ignoredPrefixes" ]
 
 private def validateCommandPattern (fieldName s : String) : Except String String := do
   if (normalizeCommandText s).isEmpty then
@@ -209,6 +209,7 @@ def parseContract (j : Json) : Except String TaskContract := do
   let requiredCommands ← parseOptFieldDefault kvs "requiredCommands" [] (parseArrayWith (·.getStr?))
   let minTestsPassed   ← parseOptField kvs "minTestsPassed" (FromJson.fromJson? (α := Nat))
   let requireFresh     ← parseOptFieldDefault kvs "requireFreshTests" false (·.getBool?)
+  let requireCleanLean ← parseOptFieldDefault kvs "requireCleanProofBuild" false (·.getBool?)
   let expectedActions  ← parseOptField kvs "expectedActions" (FromJson.fromJson? (α := Nat))
   let ignoredRaw       ← parseOptFieldDefault kvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
   let mut ignoredPrefixes : List String := []
@@ -229,8 +230,9 @@ def parseContract (j : Json) : Except String TaskContract := do
     requiredFiles     := requiredFiles
     requiredCommands  := requiredCommands
     minTestsPassed    := minTestsPassed
-    requireFreshTests := requireFresh
-    expectedActions   := expectedActions
+    requireFreshTests      := requireFresh
+    requireCleanProofBuild := requireCleanLean
+    expectedActions        := expectedActions
     ignoredPrefixes   := ignoredPrefixes.reverse
   }
 
@@ -504,7 +506,7 @@ def runServeLoop : IO UInt32 := do
       return 0
   return 0
 
-def engineVersion : String := "vouchd v0.4.1 (Lean 4.36.0)"
+def engineVersion : String := "vouchd v0.4.2 (Lean 4.37.0)"
 
 def main (args : List String) : IO UInt32 := do
   let mut serve := false
