@@ -93,4 +93,24 @@ theorem forbidden_command_obfuscated_rejected :
     evalIR World.emptyFs forbiddenCmdObfuscatedTrace (compileContract monorepoContract) = false := by
   decide
 
+/-- E4 Part 2 Optimizer: narrower `allowedDir: "packages/auth"` prunes subsumed wider `allowedDirs`. -/
+theorem optimizer_prunes_subsumed_multidir :
+    optimizeIR [.assertDirScope "packages/auth", .assertMultiDirScope ["packages/auth", "tests/auth"]] =
+    [.assertDirScope "packages/auth"] := by
+  decide
+
+/-- E4 Part 2 Optimizer: read-only `maxFilesModified: 0` prunes redundant file-mutation scope ops. -/
+theorem optimizer_prunes_readonly_scope :
+    optimizeIR [.assertDirScope "src", .assertMultiDirScope ["src", "tests"],
+                .assertForbiddenPaths [".env"], .assertNoDeletes, .assertMaxMutations 0] =
+    [.assertMaxMutations 0] := by
+  decide
+
+/-- E4 Part 2 Optimizer: duplicate entries inside list-valued clauses are deduplicated before op dedup. -/
+theorem optimizer_dedups_list_clauses :
+    optimizeIR [.assertForbiddenPaths [".env", ".env", ".github/workflows"],
+                .assertForbiddenPaths [".env", ".github/workflows"]] =
+    [.assertForbiddenPaths [".env", ".github/workflows"]] := by
+  decide
+
 end Examples.PolicyScope

@@ -504,7 +504,7 @@ def runServeLoop : IO UInt32 := do
       return 0
   return 0
 
-def engineVersion : String := "vouchd v0.4.0 (Lean 4.36.0)"
+def engineVersion : String := "vouchd v0.4.1 (Lean 4.36.0)"
 
 def main (args : List String) : IO UInt32 := do
   let mut serve := false

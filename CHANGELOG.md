@@ -6,12 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-16
+
 ### Added
-- **Bounty E4 Part 1 (Richer Policy IR: `allowedDirs`, `forbiddenPaths`, `forbiddenCommands`):**
-  - Added `assertMultiDirScope`, `assertForbiddenPaths`, and `assertForbiddenCommands` to `PolicyOp`, `TaskContract`, `compileContract`, `evalPolicyOp`, `fastEvalOp` (with O(1) zero-mutation short-circuits proved equivalent via `digest_mutationCount_zero_eq` and `fastEvalOp_eq_evalPolicyOp`), and `Vouch/Narrative.lean` (`renderPolicyOp` + `VIOLATION:` witnesses).
+- **Bounty E4 (Richer Policy IR & Proved Optimizer Subsumption Passes):**
+  - Added `assertMultiDirScope` (`allowedDirs`), `assertForbiddenPaths` (`forbiddenPaths`), and `assertForbiddenCommands` (`forbiddenCommands`) to `PolicyOp`, `TaskContract`, `compileContract`, `evalPolicyOp`, `fastEvalOp` (with O(1) zero-mutation short-circuits proved equivalent via `digest_mutationCount_zero_eq` and `fastEvalOp_eq_evalPolicyOp`), and `Vouch/Narrative.lean` (`renderPolicyOp` + `VIOLATION:` witnesses).
   - Hardened `pathMatchesForbidden` fail-closed against traversal/absolute/NUL paths whenever `forbiddenPaths` is active (even without `allowedDir`), and added canonical ASCII-lowercased + whitespace-collapsed command matching (`normalizeCommandText`, `commandMatchesPattern`) to block case and whitespace evasions (`GIT   COMMIT\t--NO-VERIFY`).
-  - Wired fail-closed JSON validation in `Main.lean`, added `Examples/PolicyScope.lean` (8 kernel-checked examples) and `fixtures/policy-scope-violation.json` to `scripts/build-and-test.sh`.
-  - Total repository proofs raised from `218` to `239` (`204` genuine hand-authored core + `35` public examples, `0 sorry`, strictly `[propext, Classical.choice, Quot.sound]`).
+  - Added three new kernel-proved Policy IR optimizer passes to `optimizeIR` (`evalIR_optimize_eq`): `normalizeOpLists` (`evalIR_normalizeOpLists_eq`, deduplicating list-valued clauses prior to op dedup), `pruneSubsumedMultiDir` (`evalIR_pruneSubsumedMultiDir_eq`, pruning wider `assertMultiDirScope` when subsumed by a narrower `assertDirScope`), and `pruneSubsumedZeroMutations` (`evalIR_pruneSubsumedZeroMutations_eq`, pruning redundant file-mutation scope ops when `assertMaxMutations 0` enforces a read-only contract).
+  - Wired fail-closed JSON validation in `Main.lean`, bumped `--version` to `vouchd v0.4.1 (Lean 4.36.0)`, added `Examples/PolicyScope.lean` (11 kernel-checked examples) and `fixtures/policy-scope-violation.json` to `scripts/build-and-test.sh`.
+  - Total repository proofs raised from `218` to `253` (`215` genuine hand-authored core + `38` public examples, `0 sorry`, strictly `[propext, Classical.choice, Quot.sound]`).
 
 ## [0.4.0] - 2026-12-16
 

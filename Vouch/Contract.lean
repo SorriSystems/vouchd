@@ -173,6 +173,20 @@ def claimToOp : Claim → PolicyOp
 
 /-! ### Certified PolicyIR Optimizer Passes -/
 
+def dedupStrings : List String → List String
+  | [] => []
+  | s :: rest =>
+    if rest.contains s then dedupStrings rest else s :: dedupStrings rest
+
+/-- Deduplicate list-valued clauses (`allowedDirs`, `forbiddenPaths`, `forbiddenCommands`,
+    `allowedHosts`) before op-level deduplication and subsumption pruning. -/
+def normalizeOpLists : PolicyOp → PolicyOp
+  | .assertMultiDirScope ds     => .assertMultiDirScope (dedupStrings ds)
+  | .assertForbiddenPaths ps    => .assertForbiddenPaths (dedupStrings ps)
+  | .assertForbiddenCommands ps => .assertForbiddenCommands (dedupStrings ps)
+  | .assertAllowedHosts hs      => .assertAllowedHosts (dedupStrings hs)
+  | other                       => other
+
 def dedupOps : PolicyIR → PolicyIR
   | [] => []
   | op :: rest =>
@@ -186,10 +200,280 @@ def pruneSubsumedHosts (ir : PolicyIR) : PolicyIR :=
   else
     ir
 
+/-- When a narrower single-root `assertDirScope d` is present in `ir`, prune any wider
+    `assertMultiDirScope ds` that already includes `d`. -/
+def pruneSubsumedMultiDir (ir : PolicyIR) : PolicyIR :=
+  ir.filter fun op => match op with
+    | .assertMultiDirScope ds =>
+      !(ir.any fun other => match other with
+        | .assertDirScope d => ds.contains d
+        | _ => false)
+    | _ => true
+
+/-- When `assertMaxMutations 0` (read-only contract) is present in `ir`, prune redundant
+    file-mutation-only clauses (`assertDirScope`, `assertMultiDirScope`,
+    `assertForbiddenPaths`, `assertNoDeletes`). -/
+def pruneSubsumedZeroMutations (ir : PolicyIR) : PolicyIR :=
+  if ir.contains (.assertMaxMutations 0) then
+    ir.filter fun op => match op with
+      | .assertDirScope _       => false
+      | .assertMultiDirScope _  => false
+      | .assertForbiddenPaths _ => false
+      | .assertNoDeletes        => false
+      | _                       => true
+  else
+    ir
+
 def optimizeIR (ir : PolicyIR) : PolicyIR :=
-  pruneSubsumedHosts (dedupOps ir)
+  pruneSubsumedZeroMutations
+    (pruneSubsumedMultiDir
+      (pruneSubsumedHosts
+        (dedupOps (ir.map normalizeOpLists))))
 
 /-! ### Kernel-Checked Compiler & Optimizer Certification Theorems -/
+
+theorem mem_dedupStrings_iff (xs : List String) (x : String) :
+    x ∈ dedupStrings xs ↔ x ∈ xs := by
+  induction xs with
+  | nil => simp [dedupStrings]
+  | cons s rest ih =>
+    unfold dedupStrings
+    by_cases hmem : rest.contains s = true
+    · simp only [hmem, ↓reduceIte, ih, List.mem_cons]
+      have hsIn : s ∈ rest := List.contains_iff_mem.mp hmem
+      constructor
+      · intro h; exact Or.inr h
+      · intro h; cases h with
+        | inl heq => subst heq; exact hsIn
+        | inr hr => exact hr
+    · simp only [hmem, Bool.false_eq_true, ↓reduceIte, List.mem_cons, ih]
+
+theorem dedupStrings_isEmpty_eq (xs : List String) :
+    (dedupStrings xs).isEmpty = xs.isEmpty := by
+  cases xs with
+  | nil => rfl
+  | cons s rest =>
+    cases h : (dedupStrings (s :: rest)).isEmpty with
+    | false => rfl
+    | true =>
+      have hnil : dedupStrings (s :: rest) = [] := List.isEmpty_iff.mp h
+      have hmem : s ∈ dedupStrings (s :: rest) := (mem_dedupStrings_iff (s :: rest) s).mpr (List.mem_cons_self)
+      rw [hnil] at hmem
+      cases hmem
+
+theorem list_any_dedupStrings (p : String → Bool) (xs : List String) :
+    (dedupStrings xs).any p = xs.any p := by
+  cases h : xs.any p with
+  | true =>
+    rcases List.any_eq_true.mp h with ⟨x, hx, hpx⟩
+    exact List.any_eq_true.mpr ⟨x, (mem_dedupStrings_iff xs x).mpr hx, hpx⟩
+  | false =>
+    cases h2 : (dedupStrings xs).any p with
+    | false => rfl
+    | true =>
+      rcases List.any_eq_true.mp h2 with ⟨x, hx, hpx⟩
+      have h3 : xs.any p = true := List.any_eq_true.mpr ⟨x, (mem_dedupStrings_iff xs x).mp hx, hpx⟩
+      rw [h3] at h
+      contradiction
+
+theorem evalPolicyOp_normalizeOpLists_eq (preFs : World.AssocFs) (t : Trace) (op : PolicyOp) :
+    evalPolicyOp preFs t (normalizeOpLists op) = evalPolicyOp preFs t op := by
+  cases op with
+  | assertMultiDirScope ds =>
+    simp only [normalizeOpLists, evalPolicyOp]
+    congr 1; funext e
+    cases e <;> simp [eventEscapesDirs, list_any_dedupStrings]
+  | assertForbiddenPaths ps =>
+    simp only [normalizeOpLists, evalPolicyOp]
+    congr 1; funext e
+    cases e <;> simp [eventTouchesForbiddenPath, pathMatchesForbidden, dedupStrings_isEmpty_eq, list_any_dedupStrings]
+  | assertForbiddenCommands ps =>
+    simp only [normalizeOpLists, evalPolicyOp]
+    congr 1; funext e
+    cases e <;> simp [eventRunsForbiddenCommand, list_any_dedupStrings]
+  | assertAllowedHosts hs =>
+    simp only [normalizeOpLists, evalPolicyOp]
+    congr 1; funext e
+    cases e <;> simp [networkEventDisallowed, list_any_dedupStrings]
+  | assertDirScope _ | assertNoNetwork | assertNoDeletes | assertNoSecrets
+  | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
+  | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+    rfl
+
+theorem evalIR_normalizeOpLists_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
+    evalIR preFs t (ir.map normalizeOpLists) = evalIR preFs t ir := by
+  induction ir with
+  | nil => rfl
+  | cons op rest ih =>
+    simp only [List.map_cons, evalIR, List.all_cons, evalPolicyOp_normalizeOpLists_eq]
+    simpa [evalIR] using congrArg (evalPolicyOp preFs t op && ·) ih
+
+theorem dirScope_implies_multiDirScope (preFs : World.AssocFs) (t : Trace)
+    (d : String) (ds : List String) (hmem : d ∈ ds)
+    (hdir : evalPolicyOp preFs t (.assertDirScope d) = true) :
+    evalPolicyOp preFs t (.assertMultiDirScope ds) = true := by
+  simp only [evalPolicyOp, eventEscapesDirStrict, List.all_eq_true] at hdir ⊢
+  intro e he
+  have h1 := hdir e he
+  cases e with
+  | fileCreated p _ _ | fileEdited p _ _ | fileDeleted p =>
+    simp only [eventEscapesDir, Bool.not_not] at h1
+    have hany : ds.any (fun x => Path.isStrictlyWithin x p) = true :=
+      List.any_eq_true.mpr ⟨d, hmem, h1⟩
+    simp [eventEscapesDirs, hany]
+  | commandRun _ _ _ | networkCall _ _ _ | testRun _ _ _ | secretDetected _ _ =>
+    rfl
+
+theorem evalIR_pruneSubsumedMultiDir_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
+    evalIR preFs t (pruneSubsumedMultiDir ir) = evalIR preFs t ir := by
+  unfold pruneSubsumedMultiDir
+  let keep : PolicyOp → Bool := fun op => match op with
+    | .assertMultiDirScope ds =>
+      !(ir.any fun other => match other with
+        | .assertDirScope d => ds.contains d
+        | _ => false)
+    | _ => true
+  change evalIR preFs t (ir.filter keep) = evalIR preFs t ir
+  cases hfilt : evalIR preFs t (ir.filter keep) with
+  | true =>
+    symm
+    simp only [evalIR, List.all_eq_true] at hfilt ⊢
+    intro op hop
+    cases hkeep : keep op with
+    | true =>
+      exact hfilt op (List.mem_filter.mpr ⟨hop, hkeep⟩)
+    | false =>
+      cases op with
+      | assertMultiDirScope ds =>
+        simp only [keep, Bool.not_eq_false'] at hkeep
+        rcases List.any_eq_true.mp hkeep with ⟨other, hotherMem, hmatch⟩
+        cases other with
+        | assertDirScope d =>
+          have hdInDs : d ∈ ds := List.contains_iff_mem.mp hmatch
+          have hdKeep : keep (.assertDirScope d) = true := rfl
+          have hdTrue : evalPolicyOp preFs t (.assertDirScope d) = true :=
+            hfilt (.assertDirScope d) (List.mem_filter.mpr ⟨hotherMem, hdKeep⟩)
+          exact dirScope_implies_multiDirScope preFs t d ds hdInDs hdTrue
+        | assertMultiDirScope _ | assertForbiddenPaths _ | assertForbiddenCommands _
+        | assertNoNetwork | assertAllowedHosts _ | assertNoDeletes | assertNoSecrets
+        | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
+        | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+          cases hmatch
+      | assertDirScope _ | assertForbiddenPaths _ | assertForbiddenCommands _
+      | assertNoNetwork | assertAllowedHosts _ | assertNoDeletes | assertNoSecrets
+      | assertMaxMutations _ | assertFileCreated _ | assertFilePresentFinal _
+      | assertCommandOk _ | assertTestsPassed _ | assertTestsFresh | assertExactActions _ =>
+        cases hkeep
+  | false =>
+    symm
+    cases hall : evalIR preFs t ir with
+    | false => rfl
+    | true =>
+      simp only [evalIR, List.all_eq_true] at hall
+      have hFiltTrue : evalIR preFs t (ir.filter keep) = true := by
+        simp only [evalIR, List.all_eq_true, List.mem_filter]
+        intro op ⟨hop, _⟩
+        exact hall op hop
+      rw [hFiltTrue] at hfilt
+      contradiction
+
+theorem maxMutations_zero_implies_allNonMut (preFs : World.AssocFs) (t : Trace)
+    (h0 : evalPolicyOp preFs t (.assertMaxMutations 0) = true) :
+    t.all (fun e => !isFileMutationEvent e) = true := by
+  simp only [evalPolicyOp, countFileMutations, decide_eq_true_eq, Nat.le_zero,
+             List.length_eq_zero_iff] at h0
+  rw [List.all_eq_true]
+  intro e he
+  cases hm : isFileMutationEvent e with
+  | false => rfl
+  | true =>
+    have hmem : e ∈ t.filter isFileMutationEvent := List.mem_filter.mpr ⟨he, hm⟩
+    rw [h0] at hmem
+    cases hmem
+
+theorem zeroMutations_implies_dirScope (preFs : World.AssocFs) (t : Trace) (d : String)
+    (hzero : t.all (fun e => !isFileMutationEvent e) = true) :
+    evalPolicyOp preFs t (.assertDirScope d) = true := by
+  simp only [evalPolicyOp, eventEscapesDirStrict, List.all_eq_true] at hzero ⊢
+  intro e he
+  have h1 := hzero e he
+  cases e with
+  | fileCreated _ _ _ | fileEdited _ _ _ | fileDeleted _ =>
+    simp [isFileMutationEvent] at h1
+  | commandRun _ _ _ | networkCall _ _ _ | testRun _ _ _ | secretDetected _ _ =>
+    rfl
+
+theorem zeroMutations_implies_noDeletes (preFs : World.AssocFs) (t : Trace)
+    (hzero : t.all (fun e => !isFileMutationEvent e) = true) :
+    evalPolicyOp preFs t .assertNoDeletes = true := by
+  simp only [evalPolicyOp, List.all_eq_true] at hzero ⊢
+  intro e he
+  have h1 := hzero e he
+  cases e with
+  | fileCreated _ _ _ | fileEdited _ _ _ | fileDeleted _ =>
+    simp [isFileMutationEvent] at h1
+  | commandRun _ _ _ | networkCall _ _ _ | testRun _ _ _ | secretDetected _ _ =>
+    rfl
+
+theorem evalIR_pruneSubsumedZeroMutations_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
+    evalIR preFs t (pruneSubsumedZeroMutations ir) = evalIR preFs t ir := by
+  unfold pruneSubsumedZeroMutations
+  by_cases hz : ir.contains (.assertMaxMutations 0) = true
+  · simp only [hz, ↓reduceIte]
+    have hIn : PolicyOp.assertMaxMutations 0 ∈ ir := List.contains_iff_mem.mp hz
+    let keep : PolicyOp → Bool := fun op => match op with
+      | .assertDirScope _       => false
+      | .assertMultiDirScope _  => false
+      | .assertForbiddenPaths _ => false
+      | .assertNoDeletes        => false
+      | _                       => true
+    change evalIR preFs t (ir.filter keep) = evalIR preFs t ir
+    cases hfilt : evalIR preFs t (ir.filter keep) with
+    | true =>
+      symm
+      simp only [evalIR, List.all_eq_true] at hfilt ⊢
+      have h0InFilt : PolicyOp.assertMaxMutations 0 ∈ ir.filter keep :=
+        List.mem_filter.mpr ⟨hIn, rfl⟩
+      have h0True : evalPolicyOp preFs t (.assertMaxMutations 0) = true :=
+        hfilt (.assertMaxMutations 0) h0InFilt
+      have hAllNonMut : t.all (fun e => !isFileMutationEvent e) = true :=
+        maxMutations_zero_implies_allNonMut preFs t h0True
+      intro op hop
+      cases op with
+      | assertDirScope d => exact zeroMutations_implies_dirScope preFs t d hAllNonMut
+      | assertMultiDirScope ds =>
+        simp only [evalPolicyOp, List.all_eq_true]
+        intro e he
+        have h1 := List.all_eq_true.mp hAllNonMut e he
+        cases hm : isFileMutationEvent e with
+        | false => simp [nonFileMutation_not_escapesDirs ds e hm]
+        | true => simp [hm] at h1
+      | assertForbiddenPaths ps =>
+        simp only [evalPolicyOp, List.all_eq_true]
+        intro e he
+        have h1 := List.all_eq_true.mp hAllNonMut e he
+        cases hm : isFileMutationEvent e with
+        | false => simp [nonFileMutation_not_touchesForbidden ps e hm]
+        | true => simp [hm] at h1
+      | assertNoDeletes => exact zeroMutations_implies_noDeletes preFs t hAllNonMut
+      | assertForbiddenCommands _ | assertNoNetwork | assertAllowedHosts _
+      | assertNoSecrets | assertMaxMutations _ | assertFileCreated _
+      | assertFilePresentFinal _ | assertCommandOk _ | assertTestsPassed _
+      | assertTestsFresh | assertExactActions _ =>
+        exact hfilt _ (List.mem_filter.mpr ⟨hop, rfl⟩)
+    | false =>
+      symm
+      cases hall : evalIR preFs t ir with
+      | false => rfl
+      | true =>
+        simp only [evalIR, List.all_eq_true] at hall
+        have hFiltTrue : evalIR preFs t (ir.filter keep) = true := by
+          simp only [evalIR, List.all_eq_true, List.mem_filter]
+          intro op ⟨hop, _⟩
+          exact hall op hop
+        rw [hFiltTrue] at hfilt
+        contradiction
+  · simp only [hz, Bool.false_eq_true, ↓reduceIte]
 
 theorem noNetwork_implies_allowedHosts (preFs : World.AssocFs) (t : Trace) (hs : List String)
     (hno : evalPolicyOp preFs t .assertNoNetwork = true) :
@@ -259,11 +543,13 @@ theorem evalIR_pruneSubsumedHosts_eq (preFs : World.AssocFs) (t : Trace) (ir : P
   · simp only [hno, Bool.false_eq_true, ↓reduceIte]
 
 /-- MASTER COMPILER CERTIFICATION THEOREM:
-    `optimizeIR` preserves exact verification semantics over `(preFs, t)`. -/
+    `optimizeIR` (list dedup + op dedup + network host pruning + single-dir multi-dir subsumption
+    + read-only zero-mutation pruning) preserves exact verification semantics over `(preFs, t)`. -/
 theorem evalIR_optimize_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :
     evalIR preFs t (optimizeIR ir) = evalIR preFs t ir := by
   unfold optimizeIR
-  rw [evalIR_pruneSubsumedHosts_eq, evalIR_dedupOps_eq]
+  rw [evalIR_pruneSubsumedZeroMutations_eq, evalIR_pruneSubsumedMultiDir_eq,
+      evalIR_pruneSubsumedHosts_eq, evalIR_dedupOps_eq, evalIR_normalizeOpLists_eq]
 
 /-- Universal Zero Spec-Drift Soundness Theorem (Audit HIGH-3):
     For EVERY `Claim` constructor `c` (all 10 claims!), whenever `evalPolicyOp preFs t (claimToOp c) = true`,
