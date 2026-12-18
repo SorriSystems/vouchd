@@ -93,15 +93,16 @@ def eventEscapesDirs (dirs : List String) : ActionEvent → Bool
   | .fileDeleted p     => !(dirs.any (fun d => Path.isStrictlyWithin d p))
   | _                  => false
 
-/-- True iff `p` matches ANY forbidden path prefix in `forbidden`, OR fails canonicalization
-    (parent traversal `..`, absolute/UNC/drive paths, NUL/control chars) while `forbidden` is non-empty.
-    Fail-closed: prevents traversal bypasses such as `src/../.env` when `allowedDir` is not set. -/
+/-- True iff `p` matches ANY forbidden path prefix in `forbidden` (case-insensitively for
+    Windows/macOS parity), OR fails canonicalization (parent traversal `..`, trailing dot/space
+    aliases `keys.pem.`/`keys.pem `, absolute/UNC/drive paths, NUL/control chars) while
+    `forbidden` is non-empty. -/
 def pathMatchesForbidden (forbidden : List String) (p : String) : Bool :=
   if forbidden.isEmpty then false
   else
     match Path.canonicalSegments? p with
     | none   => true
-    | some _ => forbidden.any (fun pref => Path.isStrictlyWithin pref p)
+    | some _ => forbidden.any (fun pref => Path.isStrictlyWithinCaseInsensitive pref p)
 
 /-- True iff `e` creates, edits, or deletes a file at or inside any forbidden path prefix
     (or uses an uncanonicalizable/traversal path while `forbidden` is non-empty). -/
@@ -152,13 +153,31 @@ def eventRunsForbiddenCommand (patterns : List String) : ActionEvent → Bool
 private def listEndsWith (suf xs : List Char) : Bool :=
   Path.listHasPrefix suf.reverse xs.reverse
 
-/-- True iff path `p` refers to a Lean 4 source or toolchain/build manifest file
-    (`.lean`, `lakefile.toml`, `lakefile.lean`, `lean-toolchain`). -/
+private def trimTrailDotSpaceRev : List Char → List Char
+  | '.' :: rest => trimTrailDotSpaceRev rest
+  | ' ' :: rest => trimTrailDotSpaceRev rest
+  | other       => other
+
+private def lastPathSegmentChars (cs : List Char) : List Char :=
+  let rec go (cur : List Char) : List Char → List Char
+    | [] => cur.reverse
+    | '/' :: rest => go [] rest
+    | '\\' :: rest => go [] rest
+    | c :: rest => go (c :: cur) rest
+  go [] cs
+
+/-- True iff path `p` refers to a Lean 4 source or toolchain/build manifest file at any depth
+    (`.lean`, `lakefile.toml`, `lakefile.lean`, `lean-toolchain`, `lake-manifest.json`),
+    defeating trailing-space/dot aliases (`Vouch/X.lean `) and nested package manifests. -/
 def isLeanSourcePath (p : String) : Bool :=
-  let lower := (Path.canonicalizeOrRaw p).toList.map asciiLowerChar
-  listEndsWith ['.','l','e','a','n'] lower ||
-  lower == ['l','a','k','e','f','i','l','e','.','t','o','m','l'] ||
-  lower == ['l','e','a','n','-','t','o','o','l','c','h','a','i','n']
+  let rawLower := (Path.canonicalizeOrRaw p).toList.map asciiLowerChar
+  let trimmed := (trimTrailDotSpaceRev rawLower.reverse).reverse
+  let base := lastPathSegmentChars trimmed
+  listEndsWith ['.','l','e','a','n'] trimmed ||
+  base == ['l','a','k','e','f','i','l','e','.','t','o','m','l'] ||
+  base == ['l','a','k','e','f','i','l','e','.','l','e','a','n'] ||
+  base == ['l','e','a','n','-','t','o','o','l','c','h','a','i','n'] ||
+  base == ['l','a','k','e','-','m','a','n','i','f','e','s','t','.','j','s','o','n']
 
 /-- True iff `e` creates, edits, or deletes a Lean 4 source/manifest file. -/
 def isLeanMutationEvent : ActionEvent → Bool
@@ -167,27 +186,109 @@ def isLeanMutationEvent : ActionEvent → Bool
   | .fileDeleted p     => isLeanSourcePath p
   | _                  => false
 
-/-- True iff `cmd` is a genuine `lake build` invocation (canonicalized, excluding dry-run flags). -/
+private def isShellMetaChar (c : Char) : Bool :=
+  c == '|' || c == ';' || c == '&' || c == '`' || c == '$' ||
+  c == '>' || c == '<' || c == '(' || c == ')' || c == '\n' || c == '\r'
+
+private def splitSpaceChars (cs : List Char) : List (List Char) :=
+  let rec go (cur : List Char) : List Char → List (List Char)
+    | [] => if cur.isEmpty then [] else [cur.reverse]
+    | ' ' :: rest =>
+      if cur.isEmpty then go [] rest
+      else cur.reverse :: go [] rest
+    | c :: rest => go (c :: cur) rest
+  go [] cs
+
+private def isLakeExeToken (tok : List Char) : Bool :=
+  let base := lastPathSegmentChars tok
+  base == ['l','a','k','e'] || base == ['l','a','k','e','.','e','x','e']
+
+private def isUnsafeLakeBuildArg (arg : List Char) : Bool :=
+  arg == ['-','h'] ||
+  arg == ['-','-','h','e','l','p'] ||
+  arg == ['-','v'] ||
+  arg == ['-','-','v','e','r','s','i','o','n'] ||
+  arg == ['-','-','d','r','y','-','r','u','n'] ||
+  arg == ['-','-','n','o','-','b','u','i','l','d'] ||
+  arg == ['-','-','o','l','d'] ||
+  arg == ['-','d'] ||
+  Path.listHasPrefix ['-','-','d','i','r'] arg ||
+  arg == ['-','f'] ||
+  Path.listHasPrefix ['-','-','f','i','l','e'] arg ||
+  arg == ['-','p'] ||
+  Path.listHasPrefix ['-','-','p','a','c','k','a','g','e','s'] arg
+
+private def stripEnvTokens : List (List Char) → List (List Char)
+  | [] => []
+  | tok :: rest =>
+    if tok == ['e','n','v'] || tok.contains '=' then
+      stripEnvTokens rest
+    else
+      tok :: rest
+
+/-- True iff `cmd` is a genuine, non-composite `lake build` invocation that can certify
+    a passing Lean proof build (rejects `--help`/`-h`/`--version`/`--dry-run`/`--no-build`/
+    `--old`/`--dir`/`--file`/`--packages` and all shell chaining/redirection metacharacters). -/
 def commandIsLakeBuild (cmd : String) : Bool :=
-  let norm := normalizeCommandText cmd
-  let patLakeBuild : List Char := ['l','a','k','e',' ','b','u','i','l','d']
-  let patDryRun    : List Char := ['-','-','d','r','y','-','r','u','n']
-  let patNoBuild   : List Char := ['-','-','n','o','-','b','u','i','l','d']
-  Path.listHasPrefix patLakeBuild norm &&
-  (match norm.drop patLakeBuild.length with
-   | [] => true
-   | ' ' :: _ => true
-   | _ => false) &&
-  !Secrets.listContainsSublist patDryRun norm &&
-  !Secrets.listContainsSublist patNoBuild norm
+  if cmd.toList.any isShellMetaChar then
+    false
+  else
+    match splitSpaceChars (normalizeCommandText cmd) with
+    | exe :: sub :: rest =>
+      isLakeExeToken exe &&
+      sub == ['b','u','i','l','d'] &&
+      !(rest.any isUnsafeLakeBuildArg)
+    | _ => false
+
+/-- Broadly matches any failing `lake ... build` invocation (including `env lake build`,
+    `/path/to/lake build`, or global flags before `build`) so failing builds cannot evade
+    `requireCleanProofBuild`. -/
+def commandIsFailingLakeBuild (cmd : String) : Bool :=
+  match stripEnvTokens (splitSpaceChars (normalizeCommandText cmd)) with
+  | exe :: rest =>
+    isLakeExeToken exe &&
+    rest.contains ['b','u','i','l','d'] &&
+    !(rest.any fun a => a == ['-','h'] || a == ['-','-','h','e','l','p'] || a == ['-','v'] || a == ['-','-','v','e','r','s','i','o','n'])
+  | _ => false
 
 def isPassingLakeBuildEvent : ActionEvent → Bool
   | .commandRun cmd code _ => commandIsLakeBuild cmd && code == 0
   | _                      => false
 
 def isFailingLakeBuildEvent : ActionEvent → Bool
-  | .commandRun cmd code _ => commandIsLakeBuild cmd && code != 0
+  | .commandRun cmd code _ => commandIsFailingLakeBuild cmd && code != 0
   | _                      => false
+
+private def isShellSplitChar (c : Char) : Bool :=
+  isAsciiSpace c || c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`'
+
+private def splitCmdTokens (cs : List Char) : List (List Char) :=
+  let rec go (cur : List Char) : List Char → List (List Char)
+    | [] => if cur.isEmpty then [] else [cur.reverse]
+    | c :: rest =>
+      if isShellSplitChar c then
+        if cur.isEmpty then go [] rest
+        else cur.reverse :: go [] rest
+      else
+        go (asciiLowerChar c :: cur) rest
+  go [] cs
+
+private def unquoteToken (tok : List Char) : List Char :=
+  tok.filter (fun c => c != '\'' && c != '"' && c != '\\')
+
+private def shellNetworkBins : List (List Char) :=
+  [ "curl".toList, "wget".toList, "nc".toList, "ncat".toList, "netcat".toList
+  , "socat".toList, "dig".toList, "nslookup".toList, "ssh".toList, "scp".toList
+  , "sftp".toList, "ftp".toList, "telnet".toList, "xh".toList
+  , "curl.exe".toList, "wget.exe".toList, "ssh.exe".toList, "scp.exe".toList ]
+
+/-- True iff a shell command invokes a direct network client binary (`curl`, `wget`, `nc`,
+    `ssh`, `scp`, `dig`, etc.) anywhere in a command or pipeline. -/
+def commandIsNetworkCmd (cmd : String) : Bool :=
+  (splitCmdTokens cmd.toList).any fun rawTok =>
+    let tok := unquoteToken rawTok
+    let base := lastPathSegmentChars tok
+    shellNetworkBins.contains base
 
 theorem eventEscapesDirs_singleton (d : String) (e : ActionEvent) :
     eventEscapesDirs [d] e = eventEscapesDir d e := by
@@ -195,10 +296,12 @@ theorem eventEscapesDirs_singleton (d : String) (e : ActionEvent) :
 
 def isNetworkEvent : ActionEvent → Bool
   | .networkCall _ _ _ => true
+  | .commandRun cmd _ _ => commandIsNetworkCmd cmd
   | _                  => false
 
 def networkEventDisallowed (hosts : List String) : ActionEvent → Bool
   | .networkCall host port _ => !(hosts.any (hostMatchesEntry host port))
+  | .commandRun cmd _ _      => commandIsNetworkCmd cmd
   | _                        => false
 
 def isDeleteEvent : ActionEvent → Bool
@@ -279,11 +382,13 @@ def latestSuiteStatus (t : Trace) : Std.HashMap String (Nat × Nat) :=
 def sumSuiteStatusPassed (m : Std.HashMap String (Nat × Nat)) : Nat :=
   m.fold (fun acc _ v => acc + v.1) 0
 
-/-- True iff EVERY test suite recorded in `m` has `latestFailed == 0`. -/
+/-- True iff EVERY test suite recorded in `m` has `latestPassed > 0 && latestFailed == 0`.
+    Defeats zero-test erasure where re-running a failing suite as `0 passed / 0 failed`
+    cleared its earlier failure. -/
 def allSuitesLatestGreen (m : Std.HashMap String (Nat × Nat)) : Bool :=
   m.keys.all fun k =>
     match m[k]? with
-    | some v => v.2 == 0
+    | some v => decide (v.1 > 0) && v.2 == 0
     | none   => true
 
 def allSuitesPassing (t : Trace) : Bool :=

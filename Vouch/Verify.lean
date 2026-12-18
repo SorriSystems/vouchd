@@ -175,9 +175,10 @@ theorem allTestsPassed_rejects_unrun (t : Trace) (minP : Nat)
     contradiction
 
 /-- Per-Suite Status Soundness: `allSuitesLatestGreen m = true` iff EVERY recorded suite
-    in `m` has `latestFailed = 0`. -/
+    in `m` has `latestPassed > 0 ∧ latestFailed = 0`. -/
 theorem allSuitesLatestGreen_eq_true_iff (m : Std.HashMap String (Nat × Nat)) :
-    allSuitesLatestGreen m = true ↔ ∀ (s : String) (v : Nat × Nat), m[s]? = some v → v.2 = 0 := by
+    allSuitesLatestGreen m = true ↔
+      ∀ (s : String) (v : Nat × Nat), m[s]? = some v → v.1 > 0 ∧ v.2 = 0 := by
   unfold allSuitesLatestGreen
   rw [List.all_eq_true]
   constructor
@@ -192,7 +193,8 @@ theorem allSuitesLatestGreen_eq_true_iff (m : Std.HashMap String (Nat × Nat)) :
     cases hs : m[k]? with
     | none => rfl
     | some v =>
-      simp [hall k v hs]
+      have ⟨hp, hf⟩ := hall k v hs
+      simp [hp, hf]
 
 /-- Anti-Hallucination Theorem (Trailing Failure): if a trace ends with a failing test run
     (`failed > 0`), claiming `allTestsPassed` is guaranteed rejected. -/
@@ -207,7 +209,22 @@ theorem allTestsPassed_rejects_trailing_failure (t : Trace) (suite : String) (pa
     have hmap : (latestSuiteStatus (t ++ [.testRun suite passed failed]))[suite]? =
         some (if failed == 0 then passed else 0, failed) := by
       simp [latestSuiteStatus, List.foldl_append, stepSuiteStatus]
-    have hzero := hall suite _ hmap
+    have ⟨_, hzero⟩ := hall suite _ hmap
+    omega
+
+/-- Anti-Erasure Theorem (0/0 Re-run): re-running a failing suite with `0 passed, 0 failed`
+    CANNOT erase the failure and pass `allTestsPassed`. -/
+theorem allTestsPassed_rejects_zero_zero_erasure (t : Trace) (suite : String) (p1 f1 minP : Nat) :
+    checkClaim (t ++ [.testRun suite p1 f1, .testRun suite 0 0]) (.allTestsPassed minP) = false := by
+  cases h : checkClaim (t ++ [.testRun suite p1 f1, .testRun suite 0 0]) (.allTestsPassed minP) with
+  | false => rfl
+  | true =>
+    have ⟨_, hgreen, _⟩ := checkClaim_sound _ (.allTestsPassed minP) h
+    have hall := (allSuitesLatestGreen_eq_true_iff _).mp hgreen
+    have hmap : (latestSuiteStatus (t ++ [.testRun suite p1 f1, .testRun suite 0 0]))[suite]? =
+        some (0, 0) := by
+      simp [latestSuiteStatus, List.foldl_append, stepSuiteStatus]
+    have ⟨hpos, _⟩ := hall suite _ hmap
     omega
 
 /-- Anti-Masking Theorem (Unfixed Suite): running a DIFFERENT passing suite `s2 ≠ s1` after
@@ -226,12 +243,12 @@ theorem allTestsPassed_rejects_unfixed_suite (t : Trace) (s1 s2 : String)
       simp only [latestSuiteStatus, List.foldl_append, List.foldl_cons, List.foldl_nil,
                  stepSuiteStatus, Std.HashMap.getElem?_insert, hbeq, Bool.false_eq_true, ↓reduceIte,
                  beq_self_eq_true]
-    have hzero := hall s1 _ hmap
+    have ⟨_, hzero⟩ := hall s1 _ hmap
     omega
 
-/-- TDD Recovery Theorem: when a failing suite is fixed and re-run cleanly (`failed = 0`),
-    `allSuitesPassing` holds universally for any suite name and test counts. -/
-theorem allSuitesPassing_tdd_fix (suite : String) (p1 f1 p2 : Nat) :
+/-- TDD Recovery Theorem: when a failing suite is fixed and re-run cleanly (`p2 > 0`, `failed = 0`),
+    `allSuitesPassing` holds universally for any suite name and positive pass count. -/
+theorem allSuitesPassing_tdd_fix (suite : String) (p1 f1 p2 : Nat) (hp2 : p2 > 0) :
     allSuitesPassing [.testRun suite p1 f1, .testRun suite p2 0] = true := by
   apply (allSuitesLatestGreen_eq_true_iff _).mpr
   intro s v hs
@@ -239,7 +256,8 @@ theorem allSuitesPassing_tdd_fix (suite : String) (p1 f1 p2 : Nat) :
              Std.HashMap.getElem?_insert] at hs
   by_cases hse : (suite == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; rfl
+    subst hs
+    exact ⟨hp2, rfl⟩
   · simp [hse] at hs
 
 /-- Completeness Theorem (No Silent Actions): if an agent omits even one executed action

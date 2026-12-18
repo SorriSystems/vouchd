@@ -54,7 +54,7 @@ private theorem freshTrace_allSuitesPassing :
              stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
   by_cases hse : ("unit" == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; rfl
+    subst hs; exact ⟨by decide, rfl⟩
   · simp [hse] at hs
 
 private theorem freshTrace_allSuitesAfterMut :
@@ -96,7 +96,7 @@ theorem tdd_fix_allSuitesPassing_proved :
              stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
   by_cases hse : ("unit" == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; rfl
+    subst hs; exact ⟨by decide, rfl⟩
   · simp [hse] at hs
 
 private theorem tddFixTrace_allSuitesAfterMut :
@@ -149,8 +149,8 @@ theorem testsFresh_rejects_unfixed_other_suite :
       simp only [Bool.false_eq_true, ↓reduceIte]
       rw [Std.HashMap.getElem?_insert]
       simp
-    have hgreen := (allSuitesLatestGreen_eq_true_iff _).mp hall "integration" (0, 5) hlookup
-    cases hgreen
+    have ⟨_, hzero⟩ := (allSuitesLatestGreen_eq_true_iff _).mp hall "integration" (0, 5) hlookup
+    cases hzero
 
 /-- Disprove-Hardening Regression 2:
     A pre-edit passing suite `"integration"` CANNOT stay un-retested after a breaking edit
@@ -176,6 +176,26 @@ theorem testsFresh_rejects_stale_preedit_suite :
       rw [Std.HashMap.getElem?_insert]
       simp
     have hgt := hafter "integration" 0 hlookup
+    omega
+
+/-- Wave 1 Bug Bounty Regression (#47): re-running a failing suite with `0 passed, 0 failed`
+    CANNOT erase its failure and pass `allTestsPassed`. -/
+theorem zero_zero_rerun_cannot_erase_failure :
+    checkClaim [.testRun "unit" 0 1, .testRun "unit" 0 0, .testRun "other" 5 0] (.allTestsPassed 1) = false := by
+  cases h : checkClaim [.testRun "unit" 0 1, .testRun "unit" 0 0, .testRun "other" 5 0] (.allTestsPassed 1) with
+  | false => rfl
+  | true =>
+    have ⟨_, hgreen, _⟩ := checkClaim_sound _ (.allTestsPassed 1) h
+    have hall := (allSuitesLatestGreen_eq_true_iff _).mp hgreen
+    have hlookup : (latestSuiteStatus [.testRun "unit" 0 1, .testRun "unit" 0 0, .testRun "other" 5 0])["unit"]? = some (0, 0) := by
+      simp only [latestSuiteStatus, List.foldl_cons, List.foldl_nil, stepSuiteStatus]
+      rw [Std.HashMap.getElem?_insert]
+      have hne : ("other" == "unit") = false := by decide
+      rw [hne]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [Std.HashMap.getElem?_insert]
+      simp
+    have ⟨hpos, _⟩ := hall "unit" (0, 0) hlookup
     omega
 
 end Examples.StaleTests

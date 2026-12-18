@@ -168,7 +168,7 @@ def evalIR (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) : Bool :=
 structure TaskContract where
   taskTitle          : String
   allowedDir         : Option String := none
-  allowedDirs        : List String := []
+  allowedDirs        : Option (List String) := none
   forbiddenPaths     : List String := []
   forbiddenCommands  : List String := []
   offlineOnly        : Bool := false
@@ -188,7 +188,7 @@ structure TaskContract where
 /-- Compile a high-level `TaskContract` into flat `PolicyIR`. -/
 def compileContract (c : TaskContract) : PolicyIR :=
   (match c.allowedDir with | some d => [.assertDirScope d] | none => []) ++
-  (if c.allowedDirs.isEmpty then [] else [.assertMultiDirScope c.allowedDirs]) ++
+  (match c.allowedDirs with | some ds => [.assertMultiDirScope ds] | none => []) ++
   (if c.forbiddenPaths.isEmpty then [] else [.assertForbiddenPaths c.forbiddenPaths]) ++
   (if c.forbiddenCommands.isEmpty then [] else [.assertForbiddenCommands c.forbiddenCommands]) ++
   (if c.offlineOnly then [.assertNoNetwork] else []) ++
@@ -531,8 +531,10 @@ theorem noNetwork_implies_allowedHosts (preFs : World.AssocFs) (t : Trace) (hs :
   cases e with
   | networkCall host port bytes =>
     simp [isNetworkEvent] at h1
+  | commandRun _ _ _ =>
+    exact h1
   | fileCreated _ _ _ | fileEdited _ _ _ | fileDeleted _
-  | commandRun _ _ _ | testRun _ _ _ | secretDetected _ _ =>
+  | testRun _ _ _ | secretDetected _ _ =>
     rfl
 
 theorem evalIR_dedupOps_eq (preFs : World.AssocFs) (t : Trace) (ir : PolicyIR) :

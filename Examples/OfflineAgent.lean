@@ -47,7 +47,7 @@ private theorem honestTrace_allSuitesPassing :
              stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
   by_cases hse : ("pong-unit" == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; rfl
+    subst hs; exact ⟨by decide, rfl⟩
   · simp [hse] at hs
 
 private theorem honestTrace_allSuitesAfterMut :

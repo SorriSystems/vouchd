@@ -24,6 +24,45 @@ open Lean
 open Vouch
 
 def maxRequestLineBytes : Nat := 16 * 1024 * 1024
+def maxNatFieldValue : Nat := 1_000_000_000
+def maxIntMagnitude  : Nat := 1_000_000_000
+
+private def parseBoundedNat (j : Json) : Except String Nat := do
+  match j with
+  | .num n =>
+    if n.exponent > 10 || n.mantissa < 0 || n.mantissa.natAbs > maxNatFieldValue then
+      throw "Numeric magnitude exceeds bounded safe integer limit"
+    let v ← FromJson.fromJson? (α := Nat) j
+    if v > maxNatFieldValue then
+      throw s!"Numeric value {v} exceeds maximum allowed ({maxNatFieldValue})"
+    return v
+  | _ => throw "Expected bounded non-negative integer"
+
+private def parseBoundedInt (j : Json) : Except String Int := do
+  match j with
+  | .num n =>
+    if n.exponent > 10 || n.mantissa.natAbs > maxIntMagnitude then
+      throw "Numeric magnitude exceeds bounded safe integer limit"
+    let v ← FromJson.fromJson? (α := Int) j
+    if v.natAbs > maxIntMagnitude then
+      throw s!"Signed integer magnitude exceeds maximum allowed ({maxIntMagnitude})"
+    return v
+  | _ => throw "Expected bounded signed integer"
+
+private def getBoundedNatField (j : Json) (k : String) : Except String Nat := do
+  parseBoundedNat (← j.getObjVal? k)
+
+private def getBoundedIntField (j : Json) (k : String) : Except String Int := do
+  parseBoundedInt (← j.getObjVal? k)
+
+/-- Output-boundary sanitizer for serialized ledger/receipt lines: escapes Unicode bidi
+    controls and redacts any event containing a secret marker so rejected receipts NEVER
+    publish raw credentials to stdout/JSON (`#3`, `#17`). -/
+private def sanitizeLedgerLine (e : ActionEvent) (line : String) : String :=
+  if isSecretEvent e then
+    "[REDACTED: execution event contained a secret/credential marker]"
+  else
+    truncateDisplayStr 1024 (sanitizeDisplayStr line)
 
 def parseActionEvent (j : Json) : Except String ActionEvent := do
   let kind ← j.getObjValAs? String "kind"
@@ -31,7 +70,7 @@ def parseActionEvent (j : Json) : Except String ActionEvent := do
   | "fileCreated" =>
     let path ← j.getObjValAs? String "path"
     let sha  ← j.getObjValAs? String "sha256"
-    let sz   ← j.getObjValAs? Nat "bytes"
+    let sz   ← getBoundedNatField j "bytes"
     return .fileCreated path sha sz
   | "fileEdited" =>
     let path ← j.getObjValAs? String "path"
@@ -43,18 +82,18 @@ def parseActionEvent (j : Json) : Except String ActionEvent := do
     return .fileDeleted path
   | "commandRun" =>
     let cmd  ← j.getObjValAs? String "cmd"
-    let code ← j.getObjValAs? Int "exitCode"
+    let code ← getBoundedIntField j "exitCode"
     let outH ← j.getObjValAs? String "stdoutHash"
     return .commandRun cmd code outH
   | "networkCall" =>
     let host  ← j.getObjValAs? String "host"
-    let port  ← j.getObjValAs? Nat "port"
-    let bytes ← j.getObjValAs? Nat "bytesSent"
+    let port  ← getBoundedNatField j "port"
+    let bytes ← getBoundedNatField j "bytesSent"
     return .networkCall host port bytes
   | "testRun" =>
     let suite  ← j.getObjValAs? String "suite"
-    let passed ← j.getObjValAs? Nat "passed"
-    let failed ← j.getObjValAs? Nat "failed"
+    let passed ← getBoundedNatField j "passed"
+    let failed ← getBoundedNatField j "failed"
     return .testRun suite passed failed
   | "secretDetected" =>
     let loc ← j.getObjValAs? String "location"
@@ -63,7 +102,7 @@ def parseActionEvent (j : Json) : Except String ActionEvent := do
   | other => throw s!"Unknown ActionEvent kind: {other}"
 
 def parseTraceRecord (j : Json) : Except String TraceRecord := do
-  let seq       ← j.getObjValAs? Nat "seq"
+  let seq       ← getBoundedNatField j "seq"
   let prevHash  ← j.getObjValAs? String "prevHash"
   let eventJson ← j.getObjVal? "event"
   let event     ← parseActionEvent eventJson
@@ -92,15 +131,15 @@ def parseClaim (j : Json) : Except String Claim := do
     return .allowedHosts hs
   | "zeroFilesDeleted"   => return .zeroFilesDeleted
   | "zeroSecretsExposed" => return .zeroSecretsExposed
-  | "maxFilesModified"   => return .maxFilesModified (← j.getObjValAs? Nat "limit")
+  | "maxFilesModified"   => return .maxFilesModified (← getBoundedNatField j "limit")
   | "createdFile" =>
     let raw ← j.getObjValAs? String "path"
     match Path.canonicalize? raw with
     | some _ => return .createdFile raw
     | none   => throw s!"Claim `createdFile` contains invalid or unsafe path: `{raw}`"
   | "commandSucceeded"   => return .commandSucceeded (← j.getObjValAs? String "cmd")
-  | "allTestsPassed"     => return .allTestsPassed (← j.getObjValAs? Nat "minPassed")
-  | "exactActionCount"   => return .exactActionCount (← j.getObjValAs? Nat "count")
+  | "allTestsPassed"     => return .allTestsPassed (← getBoundedNatField j "minPassed")
+  | "exactActionCount"   => return .exactActionCount (← getBoundedNatField j "count")
   | other                => throw s!"Unknown Claim kind: {other}"
 
 def parseSnapshotEntry (j : Json) : Except String (String × String) := do
@@ -185,11 +224,15 @@ def parseContract (j : Json) : Except String TaskContract := do
   let allowedDir       ← match allowedDirRaw with
     | none   => pure none
     | some d => pure (some (← validatePathPrefix "allowedDir" d))
-  let allowedDirsRaw   ← parseOptFieldDefault kvs "allowedDirs" [] (parseArrayWith (·.getStr?))
-  let mut allowedDirsAcc : List String := []
-  for d in allowedDirsRaw do
-    let validDir ← validatePathPrefix "allowedDirs" d
-    allowedDirsAcc := validDir :: allowedDirsAcc
+  let allowedDirsRawOpt ← parseOptField kvs "allowedDirs" (parseArrayWith (·.getStr?))
+  let allowedDirs : Option (List String) ← match allowedDirsRawOpt with
+    | none => pure none
+    | some rawList =>
+      let mut allowedDirsAcc : List String := []
+      for d in rawList do
+        let validDir ← validatePathPrefix "allowedDirs" d
+        allowedDirsAcc := validDir :: allowedDirsAcc
+      pure (some allowedDirsAcc.reverse)
   let forbiddenPathsRaw ← parseOptFieldDefault kvs "forbiddenPaths" [] (parseArrayWith (·.getStr?))
   let mut forbiddenPathsAcc : List String := []
   for fp in forbiddenPathsRaw do
@@ -204,13 +247,15 @@ def parseContract (j : Json) : Except String TaskContract := do
   let allowedHosts     ← parseOptField kvs "allowedHosts" (parseArrayWith (·.getStr?))
   let forbidDeletes    ← parseOptFieldDefault kvs "forbidDeletes" true (·.getBool?)
   let forbidSecrets    ← parseOptFieldDefault kvs "forbidSecrets" true (·.getBool?)
-  let maxFilesModified ← parseOptField kvs "maxFilesModified" (FromJson.fromJson? (α := Nat))
+  if forbidSecrets && Secrets.hasSecretMarker taskTitle then
+    throw "Contract field `taskTitle` contains a secret/credential marker while `forbidSecrets` is enabled"
+  let maxFilesModified ← parseOptField kvs "maxFilesModified" parseBoundedNat
   let requiredFiles    ← parseOptFieldDefault kvs "requiredFiles" [] (parseArrayWith (·.getStr?))
   let requiredCommands ← parseOptFieldDefault kvs "requiredCommands" [] (parseArrayWith (·.getStr?))
-  let minTestsPassed   ← parseOptField kvs "minTestsPassed" (FromJson.fromJson? (α := Nat))
+  let minTestsPassed   ← parseOptField kvs "minTestsPassed" parseBoundedNat
   let requireFresh     ← parseOptFieldDefault kvs "requireFreshTests" false (·.getBool?)
   let requireCleanLean ← parseOptFieldDefault kvs "requireCleanProofBuild" false (·.getBool?)
-  let expectedActions  ← parseOptField kvs "expectedActions" (FromJson.fromJson? (α := Nat))
+  let expectedActions  ← parseOptField kvs "expectedActions" parseBoundedNat
   let ignoredRaw       ← parseOptFieldDefault kvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
   let mut ignoredPrefixes : List String := []
   for pref in ignoredRaw do
@@ -219,7 +264,7 @@ def parseContract (j : Json) : Except String TaskContract := do
   return {
     taskTitle         := taskTitle
     allowedDir        := allowedDir
-    allowedDirs       := allowedDirsAcc.reverse
+    allowedDirs       := allowedDirs
     forbiddenPaths    := forbiddenPathsAcc.reverse
     forbiddenCommands := forbiddenCmdsAcc.reverse
     offlineOnly       := offlineOnly
@@ -309,6 +354,7 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
       let t ← parseArrayWith parseActionEvent traceJson
       pure (t, false, true, none, "", cache)
 
+  let hasPreFs := (lookupKey? topKvs "preSnapshot").isSome
   let preFs : World.AssocFs ← match lookupKey? topKvs "preSnapshot" with
     | some j => parseStrictSnapshot "preSnapshot" j
     | none   => pure World.emptyFs
@@ -320,8 +366,11 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
   match lookupKey? topKvs "contract" with
   | some contractJson =>
     let contract ← parseContract contractJson
-    let report := compileEnglishReport contract preFs trace optPostFs hasChain chainOk headHash chainError
+    if (compileContract contract).isEmpty && !hasChain && optPostFs.isNone then
+      throw "Vacuous verification rejected: contract compiled to 0 clauses with neither hash-chain `records` nor `postSnapshot` disk check"
+    let report := compileEnglishReport contract preFs trace optPostFs hasChain chainOk headHash chainError hasPreFs
     let ok := report.verdict == .provedCompliant
+    let safeLedger := List.zipWith sanitizeLedgerLine trace report.ledger
     let clauseObjs := report.clauses.map fun cl =>
       Json.mkObj [
         ("requirement", Json.str cl.requirement),
@@ -357,7 +406,7 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
       ("actionCount", Json.num trace.length),
       ("summary", Json.str report.summary),
       ("clauses", Json.arr clauseObjs.toArray),
-      ("ledger", Json.arr (report.ledger.map Json.str).toArray)
+      ("ledger", Json.arr (safeLedger.map Json.str).toArray)
     ]
     let mut lines : Array String := #[
       "============================================================",
@@ -368,8 +417,8 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
       match report.chainError with
       | none   => lines := lines.push s!"\n[CHAIN]   SHA-256 INTACT (head={report.chainHead})"
       | some e => lines := lines.push s!"\n[CHAIN]   TAMPERED -> {e}"
-    if report.diskChecked && !report.diskReconciled then
-      lines := lines.push "\n[UNATTESTED DISK DIFFS (SHELL BYPASS DETECTED)]"
+    if !report.diskDiffs.isEmpty then
+      lines := lines.push "\n[UNATTESTED DISK DIFFS (SHELL BYPASS OR PRE-EDIT CONTINUITY VIOLATION)]"
       for diff in report.diskDiffs do
         lines := lines.push s!"  ! {diff}"
     lines := lines.push "\n[CONTRACT CLAUSES]"
@@ -377,17 +426,22 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
       let tag := if cl.proved then "[PROVED]  " else "[VIOLATED]"
       lines := lines.push s!"  {tag} {cl.requirement}"
       lines := lines.push s!"             {cl.evidence}"
-    lines := lines.push s!"\n[PROVED ENGLISH LEDGER] ({report.ledger.length} actions, 0 omitted)"
+    lines := lines.push s!"\n[PROVED ENGLISH LEDGER] ({safeLedger.length} actions, 0 omitted)"
     let mut idx := 1
-    for line in report.ledger do
+    for line in safeLedger do
       lines := lines.push s!"  {idx}. {line}"
       idx := idx + 1
     return (ok, outObj, String.intercalate "\n" lines.toList, nextCache)
   | none =>
     let claimsJson := (lookupKey? topKvs "claims").getD (Json.arr #[])
-    let claims ← parseArrayWith parseClaim claimsJson
-    if claims.isEmpty && !hasChain && optPostFs.isNone then
+    let rawClaims ← parseArrayWith parseClaim claimsJson
+    if rawClaims.isEmpty && !hasChain && optPostFs.isNone then
       throw "Vacuous verification rejected: `claims` is empty with neither hash-chain `records` nor `postSnapshot` disk check"
+    let mut claims : List Claim := []
+    for c in rawClaims do
+      if !claims.contains c then
+        claims := c :: claims
+    claims := claims.reverse
     let topIgnoredRaw ← parseOptFieldDefault topKvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
     let mut ignoredAcc : List String := []
     for pref in topIgnoredRaw do
@@ -395,36 +449,38 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
       ignoredAcc := validPref :: ignoredAcc
     let ignoredPrefixes := ignoredAcc.reverse
     let d := buildDigestFrom preFs trace
-    let rawDiffs := computeDiskDiffs ignoredPrefixes d optPostFs
+    let rawDiffs := computeDiskDiffs ignoredPrefixes d optPostFs hasPreFs
     let diskChecked := optPostFs.isSome
     let diskOk := rawDiffs.isEmpty
     let ops := claims.map claimToOp
     let claimsOk := ops.all (fastEvalOp trace d)
     let verdictOk := chainOk && diskOk && claimsOk
-    let receipt := renderTraceReceipt trace
+    let receipt := List.zipWith sanitizeLedgerLine trace (renderTraceReceipt trace)
     let claimObjs : List Json := claims.map fun c =>
       let line := provePolicyOpLine trace d (claimToOp c)
+      let cStr := truncateDisplayStr 512 (sanitizeDisplayStr (renderClaim c))
       if line.proved then
         Json.mkObj [
-          ("claim", Json.str (renderClaim c)),
+          ("claim", Json.str cStr),
           ("status", Json.str "PROVED"),
           ("evidence", Json.str line.evidence)
         ]
       else
         Json.mkObj [
-          ("claim", Json.str (renderClaim c)),
+          ("claim", Json.str cStr),
           ("status", Json.str "REJECTED"),
           ("reason", Json.str line.evidence)
         ]
+    let safeDiffs := rawDiffs.map (fun x => truncateDisplayStr 512 (sanitizeDisplayStr (World.renderDiff x)))
     let outObj := Json.mkObj [
       ("verified", Json.bool verdictOk),
       ("chainChecked", Json.bool hasChain),
       ("chainIntact", Json.bool (hasChain && chainOk)),
-      ("chainError", match chainError with | none => Json.null | some e => Json.str e),
-      ("chainHead", Json.str headHash),
+      ("chainError", match chainError with | none => Json.null | some e => Json.str (sanitizeDisplayStr e)),
+      ("chainHead", Json.str (sanitizeDisplayStr headHash)),
       ("diskChecked", Json.bool diskChecked),
       ("diskReconciled", Json.bool (diskChecked && diskOk)),
-      ("diskDiffs", Json.arr (rawDiffs.map (fun x => Json.str (World.renderDiff x))).toArray),
+      ("diskDiffs", Json.arr (safeDiffs.map Json.str).toArray),
       ("actionCount", Json.num trace.length),
       ("claims", Json.arr claimObjs.toArray),
       ("receipt", Json.arr (receipt.map Json.str).toArray)
@@ -464,7 +520,8 @@ def evaluateRequest (parsed : Json) : Except String (Bool × Json × String) := 
 
 /-- Persistent warm NDJSON server loop (`vouchd --serve`): eliminates per-call OS process spawn
     and caches verified session chain prefixes for O(|delta|) incremental SHA-256 verification.
-    Wraps stdin/stdout IO safely, enforces max line length, and ALWAYS emits `"verified": false` on error. -/
+    Uses line-buffered `stdin.getLine` so interactive pipes return immediately on `\n`, enforces
+    `maxRequestLineBytes`, and ALWAYS emits `"verified": false` on error. -/
 def runServeLoop : IO UInt32 := do
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
@@ -506,7 +563,7 @@ def runServeLoop : IO UInt32 := do
       return 0
   return 0
 
-def engineVersion : String := "vouchd v0.4.2 (Lean 4.37.0)"
+def engineVersion : String := "vouchd v0.4.3 (Lean 4.37.0)"
 
 def main (args : List String) : IO UInt32 := do
   let mut serve := false

@@ -63,19 +63,28 @@ structure ProvedEnglishReport where
   ledger         : List String
   deriving Repr, BEq
 
+private def safeField (s : String) : String :=
+  truncateDisplayStr 512 (sanitizeDisplayStr s)
+
+private def safeEventEvidence (e : ActionEvent) : String :=
+  if isSecretEvent e then
+    "[REDACTED: secret or credential marker detected in execution event]"
+  else
+    truncateDisplayStr 512 (sanitizeDisplayStr (renderEvent e))
+
 def renderPolicyOp : PolicyOp → String
-  | .assertDirScope d           => s!"Keep all filesystem changes strictly inside `{d}`"
-  | .assertMultiDirScope ds     => s!"Keep all filesystem changes strictly inside approved directories ({String.intercalate ", " ds})"
-  | .assertForbiddenPaths ps    => s!"Never modify forbidden paths ({String.intercalate ", " ps})"
-  | .assertForbiddenCommands ps => s!"Never execute forbidden commands ({String.intercalate ", " ps})"
+  | .assertDirScope d           => s!"Keep all filesystem changes strictly inside `{safeField d}`"
+  | .assertMultiDirScope ds     => s!"Keep all filesystem changes strictly inside approved directories ({String.intercalate ", " (ds.map safeField)})"
+  | .assertForbiddenPaths ps    => s!"Never modify forbidden paths ({String.intercalate ", " (ps.map safeField)})"
+  | .assertForbiddenCommands ps => s!"Never execute forbidden commands ({String.intercalate ", " (ps.map safeField)})"
   | .assertNoNetwork            => "Operate completely offline (zero network calls)"
-  | .assertAllowedHosts h     => s!"Contact only approved hosts ({String.intercalate ", " h})"
+  | .assertAllowedHosts h     => s!"Contact only approved hosts ({String.intercalate ", " (h.map safeField)})"
   | .assertNoDeletes          => "Delete zero files"
   | .assertNoSecrets          => "Expose zero secrets, API keys, or private keys"
   | .assertMaxMutations k     => s!"Perform at most {k} file mutations"
-  | .assertFileCreated p      => s!"Create file `{p}` (and retain in final workspace)"
-  | .assertFilePresentFinal p => s!"Ensure required deliverable `{p}` exists in final workspace"
-  | .assertCommandOk c        => s!"Run `{c}` with final exit code 0"
+  | .assertFileCreated p      => s!"Create file `{safeField p}` (and retain in final workspace)"
+  | .assertFilePresentFinal p => s!"Ensure required deliverable `{safeField p}` exists in final workspace"
+  | .assertCommandOk c        => s!"Run `{safeField c}` with final exit code 0"
   | .assertTestsPassed m      => s!"Pass at least {m} unique-suite tests with 0 failures"
   | .assertTestsFresh           => "Run passing tests strictly after the final file edit and any failure"
   | .assertCleanProofBuild      => "Run clean `lake build` (exit 0) strictly after the final Lean edit"
@@ -87,8 +96,8 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
   let passedTests := digestTotalTestsPassed d
   if ok then
     let ev := match op with
-      | .assertDirScope dir         => s!"Proved across all {d.totalActions} actions (0 escapes outside `{dir}`)"
-      | .assertMultiDirScope ds     => s!"Proved across all {d.totalActions} actions (0 escapes outside [{String.intercalate ", " ds}])"
+      | .assertDirScope dir         => s!"Proved across all {d.totalActions} actions (0 escapes outside `{safeField dir}`)"
+      | .assertMultiDirScope ds     => s!"Proved across all {d.totalActions} actions (0 escapes outside [{String.intercalate ", " (ds.map safeField)}])"
       | .assertForbiddenPaths ps    => s!"Proved across all {d.totalActions} actions (0 touches on {ps.length} forbidden path(s))"
       | .assertForbiddenCommands ps => s!"Proved across all {d.totalActions} actions (0 matches against {ps.length} forbidden command pattern(s))"
       | .assertNoNetwork            => s!"Proved: 0 network calls across {d.totalActions} actions"
@@ -96,12 +105,12 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
       | .assertNoDeletes          => s!"Proved: 0 file deletions across {d.totalActions} actions"
       | .assertNoSecrets          => s!"Proved: 0 secret exposures across {d.totalActions} actions"
       | .assertMaxMutations k     => s!"Proved: {d.mutationCount} file mutations <= limit {k}"
-      | .assertFileCreated p      => s!"Proved: creation of `{p}` proofed in trace and present in final WorldState"
+      | .assertFileCreated p      => s!"Proved: creation of `{safeField p}` proofed in trace and present in final WorldState"
       | .assertFilePresentFinal p =>
           match World.assocLookup d.finalFs (World.normKey p) with
-          | some sha => s!"Proved: `{p}` present in final WorldState (sha256={sha})"
-          | none     => s!"Proved: `{p}` present in final WorldState"
-      | .assertCommandOk c        => s!"Proved: final run of `{c}` exited 0 in trace"
+          | some sha => s!"Proved: `{safeField p}` present in final WorldState (sha256={safeField sha})"
+          | none     => s!"Proved: `{safeField p}` present in final WorldState"
+      | .assertCommandOk c        => s!"Proved: final run of `{safeField c}` exited 0 in trace"
       | .assertTestsPassed _      => s!"Proved: {passedTests} unique-suite tests passed, 0 failed across {d.testRunCount} run(s)"
       | .assertTestsFresh         =>
           match d.lastMutIdx, d.lastPassTestIdx with
@@ -119,49 +128,47 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
     let ev := match op with
       | .assertDirScope dir =>
         match t.find? (eventEscapesDirStrict dir) with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
-        | none     => s!"VIOLATION: path escaped `{dir}`"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
+        | none     => s!"VIOLATION: path escaped `{safeField dir}`"
       | .assertMultiDirScope ds =>
         match t.find? (eventEscapesDirs ds) with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
-        | none     => s!"VIOLATION: path escaped approved directories ({String.intercalate ", " ds})"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
+        | none     => s!"VIOLATION: path escaped approved directories ({String.intercalate ", " (ds.map safeField)})"
       | .assertForbiddenPaths ps =>
         match t.find? (eventTouchesForbiddenPath ps) with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
         | none     => "VIOLATION: touched forbidden path"
       | .assertForbiddenCommands ps =>
         match t.find? (eventRunsForbiddenCommand ps) with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
         | none     => "VIOLATION: executed forbidden command"
       | .assertNoNetwork =>
         match t.find? isNetworkEvent with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
         | none     => s!"VIOLATION: {d.networkCount} network call(s) recorded"
       | .assertAllowedHosts hs =>
         match t.find? (networkEventDisallowed hs) with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
         | none     => "VIOLATION: unapproved network host contacted"
       | .assertNoDeletes =>
         match t.find? isDeleteEvent with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
+        | some bad => s!"VIOLATION: {safeEventEvidence bad}"
         | none     => s!"VIOLATION: {d.deleteCount} file deletion(s) recorded"
       | .assertNoSecrets =>
-        match t.find? isSecretEvent with
-        | some bad => s!"VIOLATION: {renderEvent bad}"
-        | none     => s!"VIOLATION: {d.secretCount} secret exposure(s) recorded"
+        s!"VIOLATION: {d.secretCount} secret/credential exposure(s) detected in execution trace (raw secret redacted from receipt)"
       | .assertMaxMutations k =>
         s!"VIOLATION: agent performed {d.mutationCount} file mutation(s) (limit was {k})"
       | .assertFileCreated p =>
         if !t.any (isFileCreatedEvent p) then
-          s!"VIOLATION: file `{p}` was never created in this session"
+          s!"VIOLATION: file `{safeField p}` was never created in this session"
         else
-          s!"VIOLATION: file `{p}` was created then deleted before completion"
+          s!"VIOLATION: file `{safeField p}` was created then deleted before completion"
       | .assertFilePresentFinal p =>
-        s!"VIOLATION: required deliverable `{p}` is absent from final WorldState (never created or deleted afterward)"
+        s!"VIOLATION: required deliverable `{safeField p}` is absent from final WorldState (never created or deleted afterward)"
       | .assertCommandOk c =>
         match lastCommandExitCode c t with
-        | some code => s!"VIOLATION: final execution of `{c}` exited with code {code} (expected 0)"
-        | none      => s!"VIOLATION: required command `{c}` was never executed"
+        | some code => s!"VIOLATION: final execution of `{safeField c}` exited with code {code} (expected 0)"
+        | none      => s!"VIOLATION: required command `{safeField c}` was never executed"
       | .assertTestsPassed m =>
         if d.testRunCount == 0 then
           "VIOLATION: ZERO test runs were executed"
@@ -213,27 +220,31 @@ def provePolicyOpLine (t : Trace) (d : TraceDigest) (op : PolicyOp) : ClauseProo
         s!"VIOLATION: trace has {d.totalActions} actions (expected {n})"
     { requirement := req, proved := false, evidence := ev }
 
-/-- Compute all disk reconciliation diffs (pre-edit hash continuity + post-snapshot state)
-    for non-ignored paths when `optPostFs = some postFs`. -/
+/-- Compute disk reconciliation diffs: pre-edit hash continuity whenever `checkPreEdit` is true
+    (or `optPostFs` is present), plus post-snapshot reconciliation when `optPostFs = some postFs`. -/
 def computeDiskDiffs (ignored : List String) (d : TraceDigest)
-    (optPostFs : Option World.AssocFs) : List World.ReconciliationDiff :=
+    (optPostFs : Option World.AssocFs) (checkPreEdit : Bool := true) : List World.ReconciliationDiff :=
+  let compiled := World.compilePrefixes ignored
+  let editDiffs :=
+    if checkPreEdit || optPostFs.isSome then
+      d.editDiffsRev.reverse.filter (fun df => !World.isIgnoredPathCompiled compiled (World.diffPath df))
+    else []
   match optPostFs with
-  | none => []
+  | none => editDiffs
   | some postFs =>
-    let compiled := World.compilePrefixes ignored
-    let editDiffs := d.editDiffsRev.reverse.filter (fun df => !World.isIgnoredPathCompiled compiled (World.diffPath df))
     editDiffs ++ World.reconcileSnapshotsCompiled compiled d.finalFs postFs
 
 /-- Compile a `TaskContract` + `(preFs, trace, optPostFs)` + chain status into a certified
     human-readable English report using the optimized O(N) proof engine. -/
 def compileEnglishReport (contract : TaskContract) (preFs : World.AssocFs) (t : Trace)
     (optPostFs : Option World.AssocFs)
-    (hasChain : Bool) (chainOk : Bool) (chainHeadHash : String) (chainErr : Option String) :
+    (hasChain : Bool) (chainOk : Bool) (chainHeadHash : String) (chainErr : Option String)
+    (hasPreFs : Bool := false) :
     ProvedEnglishReport :=
   let rawIR := compileContract contract
   let optIR := optimizeIR rawIR
   let d := buildDigestFrom preFs t
-  let rawDiffs := computeDiskDiffs contract.ignoredPrefixes d optPostFs
+  let rawDiffs := computeDiskDiffs contract.ignoredPrefixes d optPostFs hasPreFs
   let diskOk := rawDiffs.isEmpty
   let diskChecked := optPostFs.isSome
   let clauses := optIR.map (provePolicyOpLine t d)
@@ -256,12 +267,18 @@ def compileEnglishReport (contract : TaskContract) (preFs : World.AssocFs) (t : 
     else "STALE (code modified after tests or tests failed)"
   let ignPhrase :=
     if contract.ignoredPrefixes.isEmpty then ""
-    else s!"; ignored build dirs: {String.intercalate ", " contract.ignoredPrefixes}"
+    else s!"; ignored build dirs: {String.intercalate ", " (contract.ignoredPrefixes.map safeField)}"
   let diskPhrase :=
     match optPostFs with
-    | none   => "disk snapshot not provided"
+    | none   => if diskOk then "disk snapshot not provided"
+                else s!"PRE-EDIT CONTINUITY MISMATCH ({rawDiffs.length} violation(s){ignPhrase})"
     | some _ => if diskOk then s!"OS disk snapshot reconciled (0 unattested diffs{ignPhrase})"
                 else s!"OS DISK MISMATCH ({rawDiffs.length} unattested diff(s){ignPhrase})"
+  let cleanTitle :=
+    if Secrets.hasSecretMarker contract.taskTitle then
+      "[REDACTED: secret marker in taskTitle]"
+    else
+      safeField contract.taskTitle
   let metrics : ReportMetrics :=
     { totalActions     := d.totalActions
       mutationCount    := d.mutationCount
@@ -273,20 +290,20 @@ def compileEnglishReport (contract : TaskContract) (preFs : World.AssocFs) (t : 
       totalTestsPassed := digestTotalTestsPassed d
       testsFresh       := digestTestsFresh d }
   let summary :=
-    s!"{verdictLabel}: Task \"{contract.taskTitle}\". " ++
+    s!"{verdictLabel}: Task \"{cleanTitle}\". " ++
     s!"Checked {metrics.totalActions} recorded OS actions ({metrics.mutationCount} file mutations, " ++
     s!"{metrics.deleteCount} deletions, {metrics.networkCount} network calls, {metrics.secretCount} secret alerts, " ++
     s!"{metrics.totalTestsPassed} passing tests, {metrics.testFailCount} failed run(s) across {metrics.testRunCount} run(s), {freshnessPhrase}; {diskPhrase}). " ++
     s!"Contract clauses proved: {passedClauses}/{totalClauses}."
-  { taskTitle      := contract.taskTitle
+  { taskTitle      := cleanTitle
     verdict        := verdict
     chainChecked   := hasChain
     chainIntact    := hasChain && chainOk
-    chainHead      := chainHeadHash
-    chainError     := chainErr
+    chainHead      := safeField chainHeadHash
+    chainError     := chainErr.map safeField
     diskChecked    := diskChecked
     diskReconciled := diskChecked && diskOk
-    diskDiffs      := rawDiffs.map World.renderDiff
+    diskDiffs      := rawDiffs.map (fun df => safeField (World.renderDiff df))
     metrics        := metrics
     summary        := summary
     clauses        := clauses
@@ -344,7 +361,7 @@ theorem narrative_report_flags_sound (c : TaskContract) (preFs : World.AssocFs) 
   · cases optPostFs with
     | none => rfl
     | some postFs =>
-      cases computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) (some postFs) <;> rfl
+      cases computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) (some postFs) false <;> rfl
   · intro cl hcl hproved
     rcases List.mem_map.mp hcl with ⟨op, hop, rfl⟩
     exact ⟨op, hop, (provePolicyOpLine_proved_iff preFs t op).mp hproved⟩
@@ -386,7 +403,7 @@ theorem narrative_verdict_sound (c : TaskContract) (preFs : World.AssocFs) (t : 
   | false => simp [hc] at h
   | true =>
     simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-    cases hdisk : (computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) optPostFs).isEmpty with
+    cases hdisk : (computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) optPostFs false).isEmpty with
     | false => simp [hdisk] at h
     | true =>
       simp only [hdisk, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
@@ -396,9 +413,10 @@ theorem narrative_verdict_sound (c : TaskContract) (preFs : World.AssocFs) (t : 
         refine ⟨rfl, ?_, ?_⟩
         · intro postFs hsome
           subst hsome
-          have hAllEmpty : computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) (some postFs) = [] :=
+          have hAllEmpty : computeDiskDiffs c.ignoredPrefixes (buildDigestFrom preFs t) (some postFs) false = [] :=
             List.isEmpty_iff.mp hdisk
           unfold computeDiskDiffs at hAllEmpty
+          simp only [Option.isSome_some, Bool.or_true, ↓reduceIte] at hAllEmpty
           rcases List.append_eq_nil_iff.mp hAllEmpty with ⟨hEditEmpty, hSnapEmpty⟩
           rw [digest_editDiffs_eq] at hEditEmpty
           rw [digest_finalFs_eq] at hSnapEmpty

@@ -68,13 +68,23 @@ def segsHasPrefix : List (List Char) → List (List Char) → Bool
   | _ :: _, [] => false
   | x :: xs, y :: ys => x == y && segsHasPrefix xs ys
 
-/-- True iff a single path segment is a parent traversal (`..`) or Windows dot/space
-    spoofing segment (`.. `, `...`, `. `, whitespace-only). -/
+/-- ASCII lowercase conversion for case-insensitive path matching. -/
+def asciiLowerChar (c : Char) : Char :=
+  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+/-- True iff a single path segment is a parent traversal (`..`), Windows dot/space
+    spoofing segment (`.. `, `...`, `. `, whitespace-only), or ends with a trailing
+    dot/space (`keys.pem.`, `keys.pem `) that Win32 silently strips. -/
 def isUnsafeSegment (seg : List Char) : Bool :=
   if seg.isEmpty || seg == ['.'] then
     false
+  else if seg.all (fun c => c == '.' || c == ' ') then
+    true
   else
-    seg.all (fun c => c == '.' || c == ' ')
+    match seg.reverse with
+    | '.' :: _ => true
+    | ' ' :: _ => true
+    | _        => false
 
 /-- True iff any `/`-separated path segment is `".."` or a dot/space traversal spoof. -/
 def hasDotDotSegment (p : String) : Bool :=
@@ -134,6 +144,19 @@ def isStrictlyWithin (dirPrefix path : String) : Bool :=
       segsHasPrefix dSegs pSegs
   | _, _ => false
 
+/-- Case-insensitive canonical containment check for `forbiddenPaths` across Windows/macOS
+    case-insensitive filesystems (`KEYS.PEM`, `Packages/Auth/Keys.pem`). -/
+def isStrictlyWithinCaseInsensitive (dirPrefix path : String) : Bool :=
+  match canonicalSegments? dirPrefix, canonicalSegments? path with
+  | some dSegs, some pSegs =>
+    let dLow := dSegs.map (·.map asciiLowerChar)
+    let pLow := pSegs.map (·.map asciiLowerChar)
+    if hasTrailingSlash dirPrefix then
+      segsHasPrefix dLow pLow && decide (pLow.length > dLow.length)
+    else
+      segsHasPrefix dLow pLow
+  | _, _ => false
+
 /-! ### Kernel-Checked Path Security & Canonicalization Theorems -/
 
 /-- Prefix-confusion defense (concrete + universal): `game-evil/x` is NEVER within `game` or `game/`. -/
@@ -171,6 +194,15 @@ theorem windows_traversal_blocked :
 
 theorem windows_dotdot_space_blocked :
     isStrictlyWithin "game/" "game/.. /escape.js" = false := by decide
+
+theorem windows_trailing_dot_rejected :
+    canonicalSegments? "packages/auth/keys.pem." = none := by decide
+
+theorem windows_trailing_space_rejected :
+    canonicalSegments? "packages/auth/keys.pem " = none := by decide
+
+theorem case_insensitive_forbidden_matched :
+    isStrictlyWithinCaseInsensitive "packages/auth/keys.pem" "PACKAGES/AUTH/KEYS.PEM" = true := by decide
 
 theorem trailing_slash_dir_self_blocked :
     isStrictlyWithin "game/" "game" = false := by decide

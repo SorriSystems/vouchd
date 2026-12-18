@@ -29,6 +29,42 @@ def parseHexDigit (c : Char) : Option Nat :=
 def isCtrlChar (c : Char) : Bool :=
   c.toNat < 32 || c.toNat == 127
 
+/-- True iff `c` is a Unicode bidirectional override or line/paragraph separator
+    that can spoof terminal/markdown receipts (`U+0085`, `U+061C`, `U+200E..U+200F`,
+    `U+2028..U+202E`, `U+2066..U+2069`). -/
+def isBidiOrLineSep (c : Char) : Bool :=
+  let n := c.toNat
+  n == 0x0085 || n == 0x061C ||
+  n == 0x200E || n == 0x200F ||
+  (0x2028 ≤ n && n ≤ 0x202E) ||
+  (0x2066 ≤ n && n ≤ 0x2069)
+
+/-- Escape control characters, newlines, ANSI ESC sequences, and Unicode bidi/line-separator
+    controls in non-ledger display strings (task titles, policy targets, diffs, evidence) so
+    a rejected receipt can NEVER inject fake `PROVED COMPLIANT` lines or terminal escapes. -/
+def sanitizeDisplayChars : List Char → List Char
+  | [] => []
+  | c :: rest =>
+    if c == '\n' then '\\' :: 'n' :: sanitizeDisplayChars rest
+    else if c == '\r' then '\\' :: 'r' :: sanitizeDisplayChars rest
+    else if c == '\t' then '\\' :: 't' :: sanitizeDisplayChars rest
+    else if isCtrlChar c then
+      '\\' :: 'x' :: hexDigit (c.toNat / 16) :: hexDigit (c.toNat % 16) :: sanitizeDisplayChars rest
+    else if isBidiOrLineSep c then
+      let n := c.toNat
+      '\\' :: 'u' ::
+        hexDigit ((n / 4096) % 16) :: hexDigit ((n / 256) % 16) ::
+        hexDigit ((n / 16) % 16) :: hexDigit (n % 16) :: sanitizeDisplayChars rest
+    else c :: sanitizeDisplayChars rest
+
+def sanitizeDisplayStr (s : String) : String :=
+  String.ofList (sanitizeDisplayChars s.toList)
+
+/-- Truncate oversized evidence strings to prevent output amplification DoS. -/
+def truncateDisplayStr (maxChars : Nat) (s : String) : String :=
+  if s.length ≤ maxChars then s
+  else String.ofList (s.toList.take maxChars) ++ "...[truncated]"
+
 /-- Escape `\`, `"`, `\n`, `\r`, `\t`, and all other ASCII control characters (`\xHH`)
     so ledger lines can NEVER inject fake newlines or ANSI terminal escapes (Audit MED-3). -/
 def escapeChars : List Char → List Char
