@@ -42,9 +42,13 @@ private def isGoogleBodyChar (c : Char) : Bool :=
 private def isIdentChar (c : Char) : Bool :=
   isAsciiAlnum c || c == '_'
 
-private def countLeadingPred (p : Char → Bool) : List Char → Nat
-  | [] => 0
-  | c :: rest => if p c then 1 + countLeadingPred p rest else 0
+/-- Tail-recursive bounded leading-predicate counter (stops at `limit`, O(1) stack and O(limit) time).
+    Eliminates quadratic scanning & stack overflow on repeated `AIza-` inputs (#210). -/
+private def countLeadingPredCapped (p : Char → Bool) : Nat → Nat → List Char → Nat
+  | 0, acc, _ => acc
+  | _, acc, [] => acc
+  | limit + 1, acc, c :: rest =>
+    if p c then countLeadingPredCapped p limit (acc + 1) rest else acc
 
 /-- Check whether `cs` begins at a non-identifier boundary with `pref` followed by
     at least `minBody` chars matching `bodyPred` (or exact length when `exactLen = true`). -/
@@ -52,7 +56,7 @@ private def countLeadingPred (p : Char → Bool) : List Char → Nat
     (exactLen : Bool) (prevIsIdent : Bool) (cs : List Char) : Bool :=
   if !prevIsIdent && Path.listHasPrefix pref cs then
     let after := cs.drop pref.length
-    let n := countLeadingPred bodyPred after
+    let n := countLeadingPredCapped bodyPred (minBody + 1) 0 after
     if exactLen then
       n == minBody && !(((after.drop minBody).head?.map isIdentChar).getD false)
     else

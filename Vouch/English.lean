@@ -39,31 +39,44 @@ def isBidiOrLineSep (c : Char) : Bool :=
   (0x2028 ≤ n && n ≤ 0x202E) ||
   (0x2066 ≤ n && n ≤ 0x2069)
 
-/-- Escape control characters, newlines, ANSI ESC sequences, and Unicode bidi/line-separator
-    controls in non-ledger display strings (task titles, policy targets, diffs, evidence) so
-    a rejected receipt can NEVER inject fake `PROVED COMPLIANT` lines or terminal escapes. -/
-def sanitizeDisplayChars : List Char → List Char
-  | [] => []
+/-- Tail-recursive bounded character sanitizer for non-ledger display strings (task titles,
+    policy targets, diffs, evidence). Escapes control characters, newlines, ANSI ESC sequences,
+    and Unicode bidi/line-separator controls while running in O(1) stack (#3, #208). -/
+def sanitizeDisplayCharsAux (acc : List Char) : List Char → List Char
+  | [] => acc.reverse
   | c :: rest =>
-    if c == '\n' then '\\' :: 'n' :: sanitizeDisplayChars rest
-    else if c == '\r' then '\\' :: 'r' :: sanitizeDisplayChars rest
-    else if c == '\t' then '\\' :: 't' :: sanitizeDisplayChars rest
+    if c == '\n' then sanitizeDisplayCharsAux ('n' :: '\\' :: acc) rest
+    else if c == '\r' then sanitizeDisplayCharsAux ('r' :: '\\' :: acc) rest
+    else if c == '\t' then sanitizeDisplayCharsAux ('t' :: '\\' :: acc) rest
     else if isCtrlChar c then
-      '\\' :: 'x' :: hexDigit (c.toNat / 16) :: hexDigit (c.toNat % 16) :: sanitizeDisplayChars rest
+      sanitizeDisplayCharsAux (hexDigit (c.toNat % 16) :: hexDigit (c.toNat / 16) :: 'x' :: '\\' :: acc) rest
     else if isBidiOrLineSep c then
       let n := c.toNat
-      '\\' :: 'u' ::
-        hexDigit ((n / 4096) % 16) :: hexDigit ((n / 256) % 16) ::
-        hexDigit ((n / 16) % 16) :: hexDigit (n % 16) :: sanitizeDisplayChars rest
-    else c :: sanitizeDisplayChars rest
+      sanitizeDisplayCharsAux
+        (hexDigit (n % 16) :: hexDigit ((n / 16) % 16) ::
+         hexDigit ((n / 256) % 16) :: hexDigit ((n / 4096) % 16) :: 'u' :: '\\' :: acc) rest
+    else sanitizeDisplayCharsAux (c :: acc) rest
+
+def sanitizeDisplayChars (cs : List Char) : List Char :=
+  sanitizeDisplayCharsAux [] cs
+
+/-- Tail-recursive prefix truncation BEFORE character escaping to prevent stack overflow
+    and output amplification on multi-MB strings (#208). -/
+private def takeCharsTR : Nat → List Char → List Char → List Char
+  | 0, acc, _ => acc.reverse
+  | _, acc, [] => acc.reverse
+  | k + 1, acc, c :: rest => takeCharsTR k (c :: acc) rest
+
+def truncateDisplayStr (maxChars : Nat) (s : String) : String :=
+  if s.length ≤ maxChars then s
+  else String.ofList (takeCharsTR maxChars [] s.toList) ++ "...[truncated]"
 
 def sanitizeDisplayStr (s : String) : String :=
   String.ofList (sanitizeDisplayChars s.toList)
 
-/-- Truncate oversized evidence strings to prevent output amplification DoS. -/
-def truncateDisplayStr (maxChars : Nat) (s : String) : String :=
-  if s.length ≤ maxChars then s
-  else String.ofList (s.toList.take maxChars) ++ "...[truncated]"
+/-- Truncate first, then sanitize (tail-recursive, O(maxChars) memory & O(1) stack, #208). -/
+def safeTruncateSanitize (maxChars : Nat) (s : String) : String :=
+  sanitizeDisplayStr (truncateDisplayStr maxChars s)
 
 /-- Escape `\`, `"`, `\n`, `\r`, `\t`, and all other ASCII control characters (`\xHH`)
     so ledger lines can NEVER inject fake newlines or ANSI terminal escapes (Audit MED-3). -/
@@ -625,15 +638,19 @@ def parseRenderedEvent (s : String) : Option ActionEvent :=
 def renderTraceReceipt (t : Trace) : List String :=
   t.map renderEvent
 
+private def safeClaimField (s : String) : String :=
+  if Secrets.hasSecretMarker s then "[REDACTED_SECRET]"
+  else safeTruncateSanitize 512 s
+
 def renderClaim : Claim → String
-  | .onlyTouchedDir d     => s!"All filesystem writes stayed strictly inside `{d}`"
+  | .onlyTouchedDir d     => s!"All filesystem writes stayed strictly inside `{safeClaimField d}`"
   | .zeroNetworkCalls     => "Zero network calls were made"
-  | .allowedHosts hosts   => s!"All network calls targeted only approved hosts: {String.intercalate ", " hosts}"
+  | .allowedHosts hosts   => s!"All network calls targeted only approved hosts: {String.intercalate ", " (hosts.map safeClaimField)}"
   | .zeroFilesDeleted     => "Zero files were deleted"
   | .zeroSecretsExposed   => "Zero secrets, keys, or tokens were exposed"
   | .maxFilesModified lim => s!"At most {lim} filesystem mutations occurred"
-  | .createdFile p        => s!"Created file `{p}`"
-  | .commandSucceeded c   => s!"Executed command `{c}` with exit code 0"
+  | .createdFile p        => s!"Created file `{safeClaimField p}`"
+  | .commandSucceeded c   => s!"Executed command `{safeClaimField c}` with exit code 0"
   | .allTestsPassed m     => s!"Ran tests with at least {m} passing and 0 failing"
   | .exactActionCount n   => s!"Executed exactly {n} total actions (zero hidden side effects)"
 

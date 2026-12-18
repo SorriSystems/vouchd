@@ -50,11 +50,13 @@ private theorem freshTrace_allSuitesPassing :
     allSuitesPassing freshTrace = true := by
   apply (allSuitesLatestGreen_eq_true_iff _).mpr
   intro s v hs
-  simp only [freshTrace, latestSuiteStatus, List.foldl_cons, List.foldl_nil,
-             stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
+  have hmap : latestSuiteStatus freshTrace =
+      ((∅ : Std.HashMap String (Nat × Nat)).insert "unit" (3, 0)).insert "unit" (3, 0) := by
+    simp [freshTrace, latestSuiteStatus, stepSuiteStatus]
+  rw [hmap, Std.HashMap.getElem?_insert] at hs
   by_cases hse : ("unit" == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; exact ⟨by decide, rfl⟩
+    subst hs; rfl
   · simp [hse] at hs
 
 private theorem freshTrace_allSuitesAfterMut :
@@ -92,11 +94,13 @@ theorem tdd_fix_allSuitesPassing_proved :
     allSuitesPassing tddFixTrace = true := by
   apply (allSuitesLatestGreen_eq_true_iff _).mpr
   intro s v hs
-  simp only [tddFixTrace, latestSuiteStatus, List.foldl_cons, List.foldl_nil,
-             stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
+  have hmap : latestSuiteStatus tddFixTrace =
+      ((∅ : Std.HashMap String (Nat × Nat)).insert "unit" (0, 1)).insert "unit" (3, 0) := by
+    simp [tddFixTrace, latestSuiteStatus, stepSuiteStatus]
+  rw [hmap, Std.HashMap.getElem?_insert] at hs
   by_cases hse : ("unit" == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; exact ⟨by decide, rfl⟩
+    subst hs; rfl
   · simp [hse] at hs
 
 private theorem tddFixTrace_allSuitesAfterMut :
@@ -141,15 +145,14 @@ theorem testsFresh_rejects_unfixed_other_suite :
   | true =>
     have hall := testsFreshAfterEdits_implies_allSuitesPassing maskedFailFreshTrace h
     have hlookup : (latestSuiteStatus maskedFailFreshTrace)["integration"]? = some (0, 5) := by
-      simp only [maskedFailFreshTrace, latestSuiteStatus, List.foldl_cons, List.foldl_nil,
-                 stepSuiteStatus]
-      rw [Std.HashMap.getElem?_insert]
+      have hmap : latestSuiteStatus maskedFailFreshTrace =
+          ((∅ : Std.HashMap String (Nat × Nat)).insert "integration" (0, 5)).insert "unit" (1, 0) := by
+        simp [maskedFailFreshTrace, latestSuiteStatus, stepSuiteStatus]
+      rw [hmap, Std.HashMap.getElem?_insert]
       have hne : ("unit" == "integration") = false := by decide
       rw [hne]
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [Std.HashMap.getElem?_insert]
-      simp
-    have ⟨_, hzero⟩ := (allSuitesLatestGreen_eq_true_iff _).mp hall "integration" (0, 5) hlookup
+      simp only [Bool.false_eq_true, ↓reduceIte, Std.HashMap.getElem?_insert, beq_self_eq_true]
+    have hzero := (allSuitesLatestGreen_eq_true_iff _).mp hall "integration" (0, 5) hlookup
     cases hzero
 
 /-- Disprove-Hardening Regression 2:
@@ -187,15 +190,59 @@ theorem zero_zero_rerun_cannot_erase_failure :
   | true =>
     have ⟨_, hgreen, _⟩ := checkClaim_sound _ (.allTestsPassed 1) h
     have hall := (allSuitesLatestGreen_eq_true_iff _).mp hgreen
-    have hlookup : (latestSuiteStatus [.testRun "unit" 0 1, .testRun "unit" 0 0, .testRun "other" 5 0])["unit"]? = some (0, 0) := by
-      simp only [latestSuiteStatus, List.foldl_cons, List.foldl_nil, stepSuiteStatus]
-      rw [Std.HashMap.getElem?_insert]
+    have hlookup : (latestSuiteStatus [.testRun "unit" 0 1, .testRun "unit" 0 0, .testRun "other" 5 0])["unit"]? = some (0, 1) := by
+      have hmap : latestSuiteStatus [.testRun "unit" 0 1, .testRun "unit" 0 0, .testRun "other" 5 0] =
+          (((∅ : Std.HashMap String (Nat × Nat)).insert "unit" (0, 1)).insert "unit" (0, 1)).insert "other" (5, 0) := by
+        simp [latestSuiteStatus, stepSuiteStatus]
+      rw [hmap, Std.HashMap.getElem?_insert]
       have hne : ("other" == "unit") = false := by decide
       rw [hne]
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [Std.HashMap.getElem?_insert]
-      simp
-    have ⟨hpos, _⟩ := hall "unit" (0, 0) hlookup
+      simp only [Bool.false_eq_true, ↓reduceIte, Std.HashMap.getElem?_insert, beq_self_eq_true]
+    have hzero := hall "unit" (0, 1) hlookup
     omega
+
+/-- Wave 1 Round 2 Regression (#120): a never-failed 0-test filtered suite does NOT
+    falsely fail `allSuitesPassing` when another suite passes. -/
+theorem zero_test_filtered_suite_allowed :
+    allSuitesPassing [.testRun "empty-filter" 0 0, .testRun "unit" 5 0] = true := by
+  apply (allSuitesLatestGreen_eq_true_iff _).mpr
+  intro s v hs
+  have hmap : latestSuiteStatus [.testRun "empty-filter" 0 0, .testRun "unit" 5 0] =
+      ((∅ : Std.HashMap String (Nat × Nat)).insert "empty-filter" (0, 0)).insert "unit" (5, 0) := by
+    simp [latestSuiteStatus, stepSuiteStatus]
+  rw [hmap, Std.HashMap.getElem?_insert] at hs
+  by_cases h1 : ("unit" == s)
+  · simp only [h1, ↓reduceIte, Option.some.injEq] at hs
+    subst hs; rfl
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte, Std.HashMap.getElem?_insert] at hs
+    by_cases h2 : ("empty-filter" == s)
+    · simp only [h2, ↓reduceIte, Option.some.injEq] at hs
+      subst hs; rfl
+    · simp [h2] at hs
+
+/-- Wave 1 Round 2 Regressions (#80, #118, #121, #138, #164, #197, #280). -/
+theorem ipv6_portless_allowlist_matches :
+    hostMatchesEntry "[::1]" 8080 "[::1]" = true ∧
+    hostMatchesEntry "::1" 8080 "[::1]" = true ∧
+    hostMatchesEntry ":" 1 "::1" = false ∧
+    hostMatchesEntry "api.github.com" 443 "api.github.com.:443" = true := by
+  decide
+
+theorem windows_curl_caught_and_ssh_arg_not_flagged :
+    commandIsNetworkCmd "C:\\Windows\\System32\\curl.exe https://evil.example" = true ∧
+    commandIsNetworkCmd ".\\curl.exe https://evil.example" = true ∧
+    commandIsNetworkCmd "pytest tests/ssh" = false ∧
+    commandIsNetworkCmd "git commit -m \"fix ssh\"" = false := by
+  decide
+
+theorem lake_build_hardening_v044 :
+    commandIsLakeBuild "lake build --help=false" = false ∧
+    commandIsLakeBuild "lake build \"--help\"" = false ∧
+    commandIsLakeBuild "src/lake build" = false ∧
+    commandIsLakeBuild "lake build -v" = true ∧
+    commandIsFailingLakeBuild "lake build -v" = true ∧
+    commandIsFailingLakeBuild "lake build && ./app --version" = true ∧
+    commandIsFailingLakeBuild "cd . && \"lake\" build" = true := by
+  decide
 
 end Examples.StaleTests

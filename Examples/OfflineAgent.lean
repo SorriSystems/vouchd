@@ -43,11 +43,13 @@ private theorem honestTrace_allSuitesPassing :
     allSuitesPassing honestTrace = true := by
   apply (allSuitesLatestGreen_eq_true_iff _).mpr
   intro s v hs
-  simp only [honestTrace, latestSuiteStatus, List.foldl_cons, List.foldl_nil,
-             stepSuiteStatus, Std.HashMap.getElem?_insert] at hs
+  have hmap : latestSuiteStatus honestTrace =
+      (∅ : Std.HashMap String (Nat × Nat)).insert "pong-unit" (5, 0) := by
+    simp [honestTrace, latestSuiteStatus, stepSuiteStatus]
+  rw [hmap, Std.HashMap.getElem?_insert] at hs
   by_cases hse : ("pong-unit" == s)
   · simp only [hse, ↓reduceIte, Option.some.injEq] at hs
-    subst hs; exact ⟨by decide, rfl⟩
+    subst hs; rfl
   · simp [hse] at hs
 
 private theorem honestTrace_allSuitesAfterMut :

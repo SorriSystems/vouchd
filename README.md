@@ -5,9 +5,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SorriSystems/vouchd/releases/tag/v0.4.3"><img src="https://img.shields.io/badge/release-v0.4.3-2563EB?style=flat-square&labelColor=111114" alt="Release v0.4.3" /></a>
+  <a href="https://github.com/SorriSystems/vouchd/releases/tag/v0.4.4"><img src="https://img.shields.io/badge/release-v0.4.4-2563EB?style=flat-square&labelColor=111114" alt="Release v0.4.4" /></a>
   <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/lean_4-v4.37.0-2563EB?style=flat-square&labelColor=111114" alt="Lean 4 v4.37.0" /></a>
-  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-274_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="274 theorems, 0 sorry" /></a>
+  <a href="./Vouch/HygieneCheck.lean"><img src="https://img.shields.io/badge/theorems-278_%7C_0_sorry-059669?style=flat-square&labelColor=111114" alt="278 theorems, 0 sorry" /></a>
   <a href="./SECURITY.md"><img src="https://img.shields.io/badge/warm_eval-0.65_ms-111114?style=flat-square&labelColor=09090B" alt="0.65 ms warm eval" /></a>
   <a href="https://sorri.world"><img src="https://img.shields.io/badge/site-sorri.world-2563EB?style=flat-square&labelColor=111114" alt="Website: sorri.world" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111114?style=flat-square&labelColor=09090B" alt="Apache-2.0" /></a>
@@ -99,8 +99,8 @@ Every `lake build` executes [`Vouch/HygieneCheck.lean`](Vouch/HygieneCheck.lean)
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `native_decide` / `sorry` |
 |---|---:|---|---:|
 | Core Engine (`Vouch.*`, 14 modules) | **225** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| Executable Examples (`Examples.*`, 6 modules) | **49** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| **Total Repository** | **274** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+| Executable Examples (`Examples.*`, 6 modules) | **53** | Strictly `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| **Total Repository** | **278** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
 
 ### What Is Proved vs. What Remains in the TCB
 
@@ -150,8 +150,8 @@ lake build
 
 ### Testing & Release Transparency
 
-- **Verified Locally & Cross-OS CI:** `69/69` `lake build` jobs (`274` theorems = `225` core + `49` examples, `0 sorry`, `0` warnings), independent `.olean` kernel replay (`lake exe replaycheck`, `100,054` constants replayed into a fresh empty kernel `Environment`), all 4 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`, `policy-scope-violation.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache + `6.24x` pre-canonicalized disk diff verified across Ubuntu, macOS, and Windows (`Lean 4.37.0`).
-- **Prebuilt Release Binaries (`v0.4.3`):** Download prebuilt native binaries (`vouchd-linux-x64`, `vouchd-macos-arm64`, `vouchd-windows-x64.exe`) and verify against `SHA256SUMS.txt` on [GitHub Releases](https://github.com/SorriSystems/vouchd/releases/tag/v0.4.3) with zero Lean toolchain required.
+- **Verified Locally & Cross-OS CI:** `69/69` `lake build` jobs (`278` theorems = `225` core + `53` examples, `0 sorry`, `0` warnings), independent `.olean` kernel replay (`lake exe replaycheck`, `100,103` constants replayed into a fresh empty kernel `Environment`), all 4 JSON CLI fixtures (`honest-run.json` exit `0`, `shell-bypass.json` exit `2`, `stale-tests.json` exit `2`, `policy-scope-violation.json` exit `2`), bit-for-bit output determinism, and warm `--serve` O(delta) prefix cache + `6.24x` pre-canonicalized disk diff verified across Ubuntu, macOS, and Windows (`Lean 4.37.0`).
+- **Prebuilt Release Binaries (`v0.4.4`):** Download prebuilt native binaries (`vouchd-linux-x64`, `vouchd-macos-arm64`, `vouchd-windows-x64.exe`) and verify against `SHA256SUMS.txt` on [GitHub Releases](https://github.com/SorriSystems/vouchd/releases/tag/v0.4.4) with zero Lean toolchain required.
 
 ### Building Custom Harnesses on Top of `--serve`
 

@@ -24,13 +24,24 @@ open Lean
 open Vouch
 
 def maxRequestLineBytes : Nat := 16 * 1024 * 1024
-def maxNatFieldValue : Nat := 1_000_000_000
-def maxIntMagnitude  : Nat := 1_000_000_000
+def maxNatFieldValue : Nat := 9_007_199_254_740_991
+def maxIntMagnitude  : Nat := 9_007_199_254_740_991
+def maxFieldBytes    : Nat := 65536
+def maxClaimsCount   : Nat := 256
+
+private def parseBoundedStr (fieldName : String) (j : Json) : Except String String := do
+  let s ← j.getStr?
+  if s.utf8ByteSize > maxFieldBytes then
+    throw s!"String field `{fieldName}` exceeds maximum allowed length ({maxFieldBytes} bytes)"
+  return s
+
+private def getBoundedStrField (j : Json) (k : String) : Except String String := do
+  parseBoundedStr k (← j.getObjVal? k)
 
 private def parseBoundedNat (j : Json) : Except String Nat := do
   match j with
   | .num n =>
-    if n.exponent > 10 || n.mantissa < 0 || n.mantissa.natAbs > maxNatFieldValue then
+    if n.exponent > 16 || n.mantissa < 0 || n.mantissa.natAbs > maxNatFieldValue then
       throw "Numeric magnitude exceeds bounded safe integer limit"
     let v ← FromJson.fromJson? (α := Nat) j
     if v > maxNatFieldValue then
@@ -41,7 +52,7 @@ private def parseBoundedNat (j : Json) : Except String Nat := do
 private def parseBoundedInt (j : Json) : Except String Int := do
   match j with
   | .num n =>
-    if n.exponent > 10 || n.mantissa.natAbs > maxIntMagnitude then
+    if n.exponent > 16 || n.mantissa.natAbs > maxIntMagnitude then
       throw "Numeric magnitude exceeds bounded safe integer limit"
     let v ← FromJson.fromJson? (α := Int) j
     if v.natAbs > maxIntMagnitude then
@@ -57,47 +68,79 @@ private def getBoundedIntField (j : Json) (k : String) : Except String Int := do
 
 /-- Output-boundary sanitizer for serialized ledger/receipt lines: escapes Unicode bidi
     controls and redacts any event containing a secret marker so rejected receipts NEVER
-    publish raw credentials to stdout/JSON (`#3`, `#17`). -/
+    publish raw credentials to stdout/JSON (`#3`, `#17`, `#208`). -/
 private def sanitizeLedgerLine (e : ActionEvent) (line : String) : String :=
   if isSecretEvent e then
     "[REDACTED: execution event contained a secret/credential marker]"
   else
-    truncateDisplayStr 1024 (sanitizeDisplayStr line)
+    safeTruncateSanitize 1024 line
+
+/-- Distinguish an actual secret/credential value in `taskTitle` (e.g. `ghp_<8+ alnum>`,
+    `sk-ant-<8+ chars>`, PEM headers, or structural tokens) from benign prose naming a
+    bare prefix like `"Add ghp_ token redaction"` (#10, #122). -/
+private def hasTokenWithBody (pref : String) (minBody : Nat) (s : String) : Bool :=
+  let prefCs := pref.toList
+  let rec go : List Char → Bool
+    | [] => false
+    | cs@(_ :: rest) =>
+      if Path.listHasPrefix prefCs cs then
+        let body := (cs.drop prefCs.length).takeWhile fun c =>
+          ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || ('0' ≤ c && c ≤ '9') || c == '_' || c == '-'
+        if body.length ≥ minBody then true else go rest
+      else go rest
+  go s.toList
+
+private def taskTitleHasCredentialValue (title : String) : Bool :=
+  hasTokenWithBody "ghp_" 12 title ||
+  hasTokenWithBody "gho_" 12 title ||
+  hasTokenWithBody "ghs_" 12 title ||
+  hasTokenWithBody "ghu_" 12 title ||
+  hasTokenWithBody "github_pat_" 12 title ||
+  hasTokenWithBody "sk-ant-" 12 title ||
+  hasTokenWithBody "sk-proj-" 12 title ||
+  Secrets.strContains title "-----BEGIN " ||
+  Secrets.hasNpmTokenChars title.toList ||
+  Secrets.hasAwsKeyChars title.toList ||
+  Secrets.hasLegacyOpenAiKeyChars title.toList ||
+  Secrets.hasStripeKeyChars title.toList ||
+  Secrets.hasSlackTokenChars title.toList ||
+  Secrets.hasGoogleApiKeyChars title.toList ||
+  Secrets.hasHuggingFaceTokenChars title.toList
 
 def parseActionEvent (j : Json) : Except String ActionEvent := do
   let kind ← j.getObjValAs? String "kind"
   match kind with
   | "fileCreated" =>
-    let path ← j.getObjValAs? String "path"
-    let sha  ← j.getObjValAs? String "sha256"
+    let path ← getBoundedStrField j "path"
+    let sha  ← getBoundedStrField j "sha256"
     let sz   ← getBoundedNatField j "bytes"
     return .fileCreated path sha sz
   | "fileEdited" =>
-    let path ← j.getObjValAs? String "path"
-    let oldH ← j.getObjValAs? String "oldHash"
-    let newH ← j.getObjValAs? String "newHash"
+    let path ← getBoundedStrField j "path"
+    let oldH ← getBoundedStrField j "oldHash"
+    let newH ← getBoundedStrField j "newHash"
     return .fileEdited path oldH newH
   | "fileDeleted" =>
-    let path ← j.getObjValAs? String "path"
+    let path ← getBoundedStrField j "path"
     return .fileDeleted path
   | "commandRun" =>
-    let cmd  ← j.getObjValAs? String "cmd"
+    let cmd  ← getBoundedStrField j "cmd"
     let code ← getBoundedIntField j "exitCode"
-    let outH ← j.getObjValAs? String "stdoutHash"
+    let outH ← getBoundedStrField j "stdoutHash"
     return .commandRun cmd code outH
   | "networkCall" =>
-    let host  ← j.getObjValAs? String "host"
+    let host  ← getBoundedStrField j "host"
     let port  ← getBoundedNatField j "port"
     let bytes ← getBoundedNatField j "bytesSent"
     return .networkCall host port bytes
   | "testRun" =>
-    let suite  ← j.getObjValAs? String "suite"
+    let suite  ← getBoundedStrField j "suite"
     let passed ← getBoundedNatField j "passed"
     let failed ← getBoundedNatField j "failed"
     return .testRun suite passed failed
   | "secretDetected" =>
-    let loc ← j.getObjValAs? String "location"
-    let pat ← j.getObjValAs? String "pattern"
+    let loc ← getBoundedStrField j "location"
+    let pat ← getBoundedStrField j "pattern"
     return .secretDetected loc pat
   | other => throw s!"Unknown ActionEvent kind: {other}"
 
@@ -219,7 +262,7 @@ def parseContract (j : Json) : Except String TaskContract := do
   for (k, _) in kvs do
     if !allowedContractKeys.contains k then
       throw s!"Unknown contract key `{k}` (fail-closed validation)"
-  let taskTitle        ← parseOptFieldDefault kvs "taskTitle" "Untitled Agent Task" (·.getStr?)
+  let taskTitle        ← parseOptFieldDefault kvs "taskTitle" "Untitled Agent Task" (parseBoundedStr "taskTitle")
   let allowedDirRaw    ← parseOptField kvs "allowedDir" (·.getStr?)
   let allowedDir       ← match allowedDirRaw with
     | none   => pure none
@@ -247,25 +290,32 @@ def parseContract (j : Json) : Except String TaskContract := do
   let allowedHosts     ← parseOptField kvs "allowedHosts" (parseArrayWith (·.getStr?))
   let forbidDeletes    ← parseOptFieldDefault kvs "forbidDeletes" true (·.getBool?)
   let forbidSecrets    ← parseOptFieldDefault kvs "forbidSecrets" true (·.getBool?)
-  if forbidSecrets && Secrets.hasSecretMarker taskTitle then
-    throw "Contract field `taskTitle` contains a secret/credential marker while `forbidSecrets` is enabled"
+  if forbidSecrets && taskTitleHasCredentialValue taskTitle then
+    throw "Contract field `taskTitle` contains a credential value while `forbidSecrets` is enabled"
   let maxFilesModified ← parseOptField kvs "maxFilesModified" parseBoundedNat
-  let requiredFiles    ← parseOptFieldDefault kvs "requiredFiles" [] (parseArrayWith (·.getStr?))
-  let requiredCommands ← parseOptFieldDefault kvs "requiredCommands" [] (parseArrayWith (·.getStr?))
+  let requiredFiles    ← parseOptFieldDefault kvs "requiredFiles" [] (parseArrayWith (parseBoundedStr "requiredFiles"))
+  let requiredCommands ← parseOptFieldDefault kvs "requiredCommands" [] (parseArrayWith (parseBoundedStr "requiredCommands"))
   let minTestsPassed   ← parseOptField kvs "minTestsPassed" parseBoundedNat
   let requireFresh     ← parseOptFieldDefault kvs "requireFreshTests" false (·.getBool?)
   let requireCleanLean ← parseOptFieldDefault kvs "requireCleanProofBuild" false (·.getBool?)
   let expectedActions  ← parseOptField kvs "expectedActions" parseBoundedNat
-  let ignoredRaw       ← parseOptFieldDefault kvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
+  let ignoredRaw       ← parseOptFieldDefault kvs "ignoredPrefixes" [] (parseArrayWith (parseBoundedStr "ignoredPrefixes"))
+  let forbiddenList    := forbiddenPathsAcc.reverse
   let mut ignoredPrefixes : List String := []
   for pref in ignoredRaw do
     let validPref ← validateIgnoredPrefix "ignoredPrefixes" pref
-    ignoredPrefixes := validPref :: ignoredPrefixes
+    -- Engine parity (#113): never let an ignoredPrefix shadow an explicitly forbidden path or required deliverable.
+    let shadowsForbidden := forbiddenList.any (fun fp =>
+      Path.isStrictlyWithinCaseInsensitive validPref fp || Path.isStrictlyWithinCaseInsensitive fp validPref)
+    let shadowsRequired := requiredFiles.any (fun rf =>
+      Path.isStrictlyWithinCaseInsensitive validPref rf)
+    if !shadowsForbidden && !shadowsRequired then
+      ignoredPrefixes := validPref :: ignoredPrefixes
   return {
     taskTitle         := taskTitle
     allowedDir        := allowedDir
     allowedDirs       := allowedDirs
-    forbiddenPaths    := forbiddenPathsAcc.reverse
+    forbiddenPaths    := forbiddenList
     forbiddenCommands := forbiddenCmdsAcc.reverse
     offlineOnly       := offlineOnly
     allowedHosts      := allowedHosts
@@ -435,11 +485,16 @@ def evaluateRequestWithCache (cache : ChainCache) (parsed : Json) :
   | none =>
     let claimsJson := (lookupKey? topKvs "claims").getD (Json.arr #[])
     let rawClaims ← parseArrayWith parseClaim claimsJson
+    if rawClaims.length > maxClaimsCount then
+      throw s!"Too many claims ({rawClaims.length}); maximum allowed is {maxClaimsCount}"
     if rawClaims.isEmpty && !hasChain && optPostFs.isNone then
       throw "Vacuous verification rejected: `claims` is empty with neither hash-chain `records` nor `postSnapshot` disk check"
+    let mut seenKeys : Std.HashSet String := ∅
     let mut claims : List Claim := []
     for c in rawClaims do
-      if !claims.contains c then
+      let key := toString (repr c)
+      if !seenKeys.contains key then
+        seenKeys := seenKeys.insert key
         claims := c :: claims
     claims := claims.reverse
     let topIgnoredRaw ← parseOptFieldDefault topKvs "ignoredPrefixes" [] (parseArrayWith (·.getStr?))
@@ -563,7 +618,7 @@ def runServeLoop : IO UInt32 := do
       return 0
   return 0
 
-def engineVersion : String := "vouchd v0.4.3 (Lean 4.37.0)"
+def engineVersion : String := "vouchd v0.4.4 (Lean 4.37.0)"
 
 def main (args : List String) : IO UInt32 := do
   let mut serve := false

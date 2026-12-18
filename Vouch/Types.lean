@@ -68,14 +68,68 @@ def normalizeHost (h : String) : String :=
     | other => other
   String.ofList (dropDots lowered.reverse).reverse
 
-/-- Match `(host, port)` against an allowlist entry (`"api.github.com"` or `"api.github.com:443"`). -/
-def hostMatchesEntry (host : String) (port : Nat) (entry : String) : Bool :=
-  let normH := normalizeHost host
-  let normE := normalizeHost entry
-  if normE.toList.contains ':' then
-    s!"{normH}:{port}" == normE
+private def stripBrackets (cs : List Char) : List Char :=
+  match cs with
+  | '[' :: rest =>
+    match rest.reverse with
+    | ']' :: innerRev => innerRev.reverse
+    | _ => cs
+  | _ => cs
+
+private def parseUintChars? (cs : List Char) : Option Nat :=
+  if cs.isEmpty then none
   else
-    normH == normE
+    cs.foldlM (fun acc c =>
+      if '0' ≤ c && c ≤ '9' then some (acc * 10 + (c.toNat - 48))
+      else none) 0
+
+/-- Split an allowlist entry into `(normalizedHost, optionalPort)`, handling:
+    - IPv6 bracketed with port: `"[::1]:8080"` -> `("::1", some 8080)`
+    - IPv6 bracketed portless: `"[::1]"` -> `("::1", none)`
+    - Raw portless IPv6: `"::1"`, `"2001:db8::443"` -> `("::1", none)` (never colon-split!)
+    - Hostname/IPv4 with port & trailing FQDN dot: `"api.github.com.:443"` -> `("api.github.com", some 443)`
+    - Plain hostname/IPv4: `"api.github.com."` -> `("api.github.com", none)` (#80) -/
+private def splitHostPortEntry (entry : String) : String × Option Nat :=
+  let lower := entry.toList.map fun c =>
+    if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+  match lower with
+  | '[' :: rest =>
+    let rec takeUntilClose (acc : List Char) : List Char → Option (List Char × List Char)
+      | [] => none
+      | ']' :: after => some (acc.reverse, after)
+      | c :: tail => takeUntilClose (c :: acc) tail
+    match takeUntilClose [] rest with
+    | some (inner, ':' :: portCs) =>
+      match parseUintChars? portCs with
+      | some p => (normalizeHost (String.ofList inner), some p)
+      | none   => (normalizeHost (String.ofList lower), none)
+    | some (inner, []) =>
+      (normalizeHost (String.ofList inner), none)
+    | _ =>
+      (normalizeHost (String.ofList lower), none)
+  | _ =>
+    let colonCount := (lower.filter (· == ':')).length
+    if colonCount == 1 then
+      let rec splitColon (acc : List Char) : List Char → List Char × List Char
+        | [] => (acc.reverse, [])
+        | ':' :: tail => (acc.reverse, tail)
+        | c :: tail => splitColon (c :: acc) tail
+      let (hPart, pPart) := splitColon [] lower
+      match parseUintChars? pPart with
+      | some p => (normalizeHost (String.ofList hPart), some p)
+      | none   => (normalizeHost (String.ofList lower), none)
+    else
+      (normalizeHost (String.ofList lower), none)
+
+/-- Match `(host, port)` against an allowlist entry (`"api.github.com"`, `"api.github.com:443"`,
+    `"[::1]"`, `"::1"`, or `"[::1]:8080"`). -/
+def hostMatchesEntry (host : String) (port : Nat) (entry : String) : Bool :=
+  let normH := normalizeHost (String.ofList (stripBrackets (host.toList.map fun c =>
+    if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c)))
+  let (entryHost, optPort) := splitHostPortEntry entry
+  match optPort with
+  | some ep => normH == entryHost && port == ep
+  | none    => normH == entryHost
 
 /-- True iff `e` touches a filesystem path that escapes `dirPrefix`
     (enforced uniformly via hardened `Path.isStrictlyWithin`). -/
@@ -188,7 +242,8 @@ def isLeanMutationEvent : ActionEvent → Bool
 
 private def isShellMetaChar (c : Char) : Bool :=
   c == '|' || c == ';' || c == '&' || c == '`' || c == '$' ||
-  c == '>' || c == '<' || c == '(' || c == ')' || c == '\n' || c == '\r'
+  c == '>' || c == '<' || c == '(' || c == ')' || c == '\n' || c == '\r' ||
+  c == '\'' || c == '"' || c == '\\' || c == '#'
 
 private def splitSpaceChars (cs : List Char) : List (List Char) :=
   let rec go (cur : List Char) : List Char → List (List Char)
@@ -199,24 +254,52 @@ private def splitSpaceChars (cs : List Char) : List (List Char) :=
     | c :: rest => go (c :: cur) rest
   go [] cs
 
-private def isLakeExeToken (tok : List Char) : Bool :=
+/-- Strict executable check for passing `lake build`: accepts bare `lake` / `lake.exe`,
+    or absolute/home-based elan/system toolchain paths (`.elan/bin/lake`, `/usr/bin/lake`,
+    `/usr/local/bin/lake`, `c:\...\.elan\bin\lake.exe`), rejecting workspace-local fake
+    executables like `src/lake` or `./lake` (#121). -/
+private def isTrustedLakeExeToken (tok : List Char) : Bool :=
+  let base := lastPathSegmentChars tok
+  if !(base == ['l','a','k','e'] || base == ['l','a','k','e','.','e','x','e']) then
+    false
+  else if tok == base then
+    true
+  else
+    -- Allow absolute/toolchain paths containing `.elan` or rooted under `/usr/`
+    let hasSep := tok.contains '/' || tok.contains '\\'
+    let isElan := Secrets.listContainsSublist (".elan/bin/lake".toList) tok ||
+                  Secrets.listContainsSublist (".elan\\bin\\lake".toList) tok
+    let isUsr  := Path.listHasPrefix ("/usr/".toList) tok ||
+                  Path.listHasPrefix ("/opt/".toList) tok
+    hasSep && (isElan || isUsr)
+
+private def isAnyLakeExeToken (tok : List Char) : Bool :=
   let base := lastPathSegmentChars tok
   base == ['l','a','k','e'] || base == ['l','a','k','e','.','e','x','e']
 
+/-- Reject any non-building or redirective `lake build` flag, including `=value` / short-flag
+    concatenation forms (`--help=false`, `-h=false`, `-hn`, `--allow-empty`, `--no-build`,
+    `-n`, `--dry-run`, `--dir`, `--file`, `--packages`, `-K`). Note: `-v` is `--verbose`
+    in real Lake 5.0.0 and is allowed (#138, #164, #280). -/
 private def isUnsafeLakeBuildArg (arg : List Char) : Bool :=
-  arg == ['-','h'] ||
-  arg == ['-','-','h','e','l','p'] ||
-  arg == ['-','v'] ||
-  arg == ['-','-','v','e','r','s','i','o','n'] ||
-  arg == ['-','-','d','r','y','-','r','u','n'] ||
-  arg == ['-','-','n','o','-','b','u','i','l','d'] ||
-  arg == ['-','-','o','l','d'] ||
-  arg == ['-','d'] ||
+  Path.listHasPrefix ['-','h'] arg ||
+  Path.listHasPrefix ['-','-','h','e','l','p'] arg ||
+  Path.listHasPrefix ['-','-','v','e','r','s','i','o','n'] arg ||
+  Path.listHasPrefix ['-','n'] arg ||
+  Path.listHasPrefix ['-','-','d','r','y','-','r','u','n'] arg ||
+  Path.listHasPrefix ['-','-','n','o','-','b','u','i','l','d'] arg ||
+  Path.listHasPrefix ['-','-','n','o','-','c','a','c','h','e'] arg ||
+  Path.listHasPrefix ['-','-','r','e','h','a','s','h'] arg ||
+  Path.listHasPrefix ['-','-','a','l','l','o','w','-','e','m','p','t','y'] arg ||
+  Path.listHasPrefix ['-','-','o','l','d'] arg ||
+  Path.listHasPrefix ['-','d'] arg ||
   Path.listHasPrefix ['-','-','d','i','r'] arg ||
-  arg == ['-','f'] ||
+  Path.listHasPrefix ['-','f'] arg ||
   Path.listHasPrefix ['-','-','f','i','l','e'] arg ||
-  arg == ['-','p'] ||
-  Path.listHasPrefix ['-','-','p','a','c','k','a','g','e','s'] arg
+  Path.listHasPrefix ['-','p'] arg ||
+  Path.listHasPrefix ['-','-','p','a','c','k','a','g','e','s'] arg ||
+  Path.listHasPrefix ['-','K'] arg ||
+  Path.listHasPrefix ['-','k'] arg
 
 private def stripEnvTokens : List (List Char) → List (List Char)
   | [] => []
@@ -226,30 +309,67 @@ private def stripEnvTokens : List (List Char) → List (List Char)
     else
       tok :: rest
 
-/-- True iff `cmd` is a genuine, non-composite `lake build` invocation that can certify
-    a passing Lean proof build (rejects `--help`/`-h`/`--version`/`--dry-run`/`--no-build`/
-    `--old`/`--dir`/`--file`/`--packages` and all shell chaining/redirection metacharacters). -/
+private def stripQuoteCharsOnly (tok : List Char) : List Char :=
+  tok.filter (fun c => c != '\'' && c != '"')
+
+/-- Split normalized command text into subcommand token lists on shell command separators
+    (`;`, `|`, `&`, `(`, `)`, `` ` ``, `\n`, `\r`), stopping at unquoted `#` comments. -/
+private def splitSubcommands (cs : List Char) : List (List (List Char)) :=
+  let rec go (curTok : List Char) (curCmd : List (List Char)) (cmds : List (List (List Char))) :
+      List Char → List (List (List Char))
+    | [] =>
+      let finalCmd := if curTok.isEmpty then curCmd.reverse else (curTok.reverse :: curCmd).reverse
+      let finalCmds := if finalCmd.isEmpty then cmds else finalCmd :: cmds
+      finalCmds.reverse
+    | c :: rest =>
+      if c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`' || c == '\n' || c == '\r' then
+        let cmd1 := if curTok.isEmpty then curCmd.reverse else (curTok.reverse :: curCmd).reverse
+        let cmds1 := if cmd1.isEmpty then cmds else cmd1 :: cmds
+        go [] [] cmds1 rest
+      else if isAsciiSpace c then
+        if curTok.isEmpty then go [] curCmd cmds rest
+        else go [] (curTok.reverse :: curCmd) cmds rest
+      else
+        go (asciiLowerChar c :: curTok) curCmd cmds rest
+  go [] [] [] cs
+
+/-- True iff `cmd` is a genuine, non-composite, unquoted `lake build` invocation that can certify
+    a passing Lean proof build (rejects workspace-local fake `lake`, `--help`/`-h`/`--help=false`,
+    `--version`, `--dry-run`, `--no-build`, `--allow-empty`, `--old`, `--dir`, `--file`,
+    `--packages`, and all shell chaining/quoting/redirection metacharacters; permits `-v` verbose). -/
 def commandIsLakeBuild (cmd : String) : Bool :=
   if cmd.toList.any isShellMetaChar then
     false
   else
     match splitSpaceChars (normalizeCommandText cmd) with
     | exe :: sub :: rest =>
-      isLakeExeToken exe &&
+      isTrustedLakeExeToken exe &&
       sub == ['b','u','i','l','d'] &&
       !(rest.any isUnsafeLakeBuildArg)
     | _ => false
 
-/-- Broadly matches any failing `lake ... build` invocation (including `env lake build`,
-    `/path/to/lake build`, or global flags before `build`) so failing builds cannot evade
-    `requireCleanProofBuild`. -/
-def commandIsFailingLakeBuild (cmd : String) : Bool :=
-  match stripEnvTokens (splitSpaceChars (normalizeCommandText cmd)) with
+/-- Check whether a single shell subcommand (unquoted) is a failing `lake ... build` invocation.
+    Only ignores standalone `--help`/`-h`/`--version` flags inside THAT exact `lake` subcommand,
+    never flags in a chained command or comment, and never ignores `-v` verbose (#164, #197, #280). -/
+private def subcmdIsFailingLakeBuild (rawToks : List (List Char)) : Bool :=
+  -- Drop trailing comment tokens starting with `#`
+  let noComment := rawToks.takeWhile (fun t => !(t.head? == some '#'))
+  let toks := (noComment.map stripQuoteCharsOnly).filter (fun t => !t.isEmpty)
+  match stripEnvTokens toks with
   | exe :: rest =>
-    isLakeExeToken exe &&
+    isAnyLakeExeToken exe &&
     rest.contains ['b','u','i','l','d'] &&
-    !(rest.any fun a => a == ['-','h'] || a == ['-','-','h','e','l','p'] || a == ['-','v'] || a == ['-','-','v','e','r','s','i','o','n'])
+    !(rest.any fun a =>
+      Path.listHasPrefix ['-','h'] a ||
+      Path.listHasPrefix ['-','-','h','e','l','p'] a ||
+      Path.listHasPrefix ['-','-','v','e','r','s','i','o','n'] a)
   | _ => false
+
+/-- Broadly matches any failing `lake ... build` invocation across chained/quoted subcommands
+    (`env lake build`, `cd . && lake build`, `"lake" build`, `lake build -v`, `lake build && ./app --version`)
+    so failing builds cannot evade `requireCleanProofBuild` (#164, #197, #280). -/
+def commandIsFailingLakeBuild (cmd : String) : Bool :=
+  (splitSubcommands cmd.toList).any subcmdIsFailingLakeBuild
 
 def isPassingLakeBuildEvent : ActionEvent → Bool
   | .commandRun cmd code _ => commandIsLakeBuild cmd && code == 0
@@ -259,36 +379,72 @@ def isFailingLakeBuildEvent : ActionEvent → Bool
   | .commandRun cmd code _ => commandIsFailingLakeBuild cmd && code != 0
   | _                      => false
 
-private def isShellSplitChar (c : Char) : Bool :=
-  isAsciiSpace c || c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '`'
-
-private def splitCmdTokens (cs : List Char) : List (List Char) :=
-  let rec go (cur : List Char) : List Char → List (List Char)
-    | [] => if cur.isEmpty then [] else [cur.reverse]
-    | c :: rest =>
-      if isShellSplitChar c then
-        if cur.isEmpty then go [] rest
-        else cur.reverse :: go [] rest
-      else
-        go (asciiLowerChar c :: cur) rest
-  go [] cs
-
-private def unquoteToken (tok : List Char) : List Char :=
-  tok.filter (fun c => c != '\'' && c != '"' && c != '\\')
-
 private def shellNetworkBins : List (List Char) :=
   [ "curl".toList, "wget".toList, "nc".toList, "ncat".toList, "netcat".toList
   , "socat".toList, "dig".toList, "nslookup".toList, "ssh".toList, "scp".toList
-  , "sftp".toList, "ftp".toList, "telnet".toList, "xh".toList
+  , "sftp".toList, "ftp".toList, "telnet".toList, "xh".toList, "aria2c".toList
+  , "iwr".toList, "irm".toList, "invoke-webrequest".toList, "invoke-restmethod".toList
   , "curl.exe".toList, "wget.exe".toList, "ssh.exe".toList, "scp.exe".toList ]
 
+private def shellWrapperBins : List (List Char) :=
+  [ "env".toList, "sudo".toList, "command".toList, "exec".toList, "nohup".toList
+  , "time".toList, "timeout".toList, "nice".toList, "xargs".toList
+  , "sh".toList, "bash".toList, "zsh".toList, "dash".toList, "ksh".toList
+  , "cmd".toList, "cmd.exe".toList, "powershell".toList, "powershell.exe".toList
+  , "pwsh".toList, "pwsh.exe".toList ]
+
+private def stripRedirSuffix (tok : List Char) : List Char :=
+  tok.takeWhile (fun c => c != '>' && c != '<')
+
+private def extractExeBase (rawTok : List Char) : List Char :=
+  -- Strip quotes FIRST while preserving `\` so Windows paths (`C:\Windows\System32\curl.exe`
+  -- and `.\curl.exe`) split properly on `\` before extracting the executable basename (#118).
+  let noQuotes := stripQuoteCharsOnly (stripRedirSuffix rawTok)
+  let base := lastPathSegmentChars noQuotes
+  -- Strip any POSIX backslash escapes inside the basename itself (e.g. `c\url`)
+  base.filter (· != '\\')
+
+private def subcmdIsNetworkCmdBase : List (List Char) → Bool
+  | [] => false
+  | tok :: rest =>
+    let noQ := stripQuoteCharsOnly tok
+    if noQ.isEmpty then subcmdIsNetworkCmdBase rest
+    else if noQ.head? == some '#' then false
+    else if noQ.contains '=' && !(noQ.head? == some '-') then
+      subcmdIsNetworkCmdBase rest
+    else
+      let base := extractExeBase tok
+      shellNetworkBins.contains base
+
+private def subcmdIsNetworkCmdWrapped (afterWrapper : Bool) : List (List Char) → Bool
+  | [] => false
+  | tok :: rest =>
+    let noQ := stripQuoteCharsOnly tok
+    if noQ.isEmpty then subcmdIsNetworkCmdWrapped afterWrapper rest
+    else if noQ.head? == some '#' then false
+    else if noQ.contains '=' && !(noQ.head? == some '-') then
+      subcmdIsNetworkCmdWrapped afterWrapper rest
+    else
+      let base := extractExeBase tok
+      if shellNetworkBins.contains base then
+        true
+      else if shellWrapperBins.contains base then
+        subcmdIsNetworkCmdWrapped true rest
+      else if afterWrapper then
+        if noQ.head? == some '-' || (noQ.all fun c => '0' ≤ c && c ≤ '9') then
+          subcmdIsNetworkCmdWrapped true rest
+        else
+          (splitSubcommands noQ).any subcmdIsNetworkCmdBase ||
+          subcmdIsNetworkCmdWrapped true rest
+      else
+        false
+
 /-- True iff a shell command invokes a direct network client binary (`curl`, `wget`, `nc`,
-    `ssh`, `scp`, `dig`, etc.) anywhere in a command or pipeline. -/
+    `ssh`, `scp`, `dig`, `C:\...\curl.exe`, `sh -c "curl ..."`, etc.) in command position
+    of any subcommand/pipeline, without falsely flagging argument tokens like `pytest tests/ssh`
+    or `git commit -m "fix ssh"` (#118). -/
 def commandIsNetworkCmd (cmd : String) : Bool :=
-  (splitCmdTokens cmd.toList).any fun rawTok =>
-    let tok := unquoteToken rawTok
-    let base := lastPathSegmentChars tok
-    shellNetworkBins.contains base
+  (splitSubcommands cmd.toList).any (subcmdIsNetworkCmdWrapped false)
 
 theorem eventEscapesDirs_singleton (d : String) (e : ActionEvent) :
     eventEscapesDirs [d] e = eventEscapesDir d e := by
@@ -368,12 +524,22 @@ def testEventPassed : ActionEvent → Nat
   | .testRun _ passed _ => passed
   | _                   => 0
 
-/-- Step per-suite latest `(passed, failed)` status (overwrites prior runs of the same
-    suite: defeats repeated-run count inflation and post-edit test deletion while allowing
-    genuine TDD red -> fix -> green re-runs and still blocking any unfixed suite). -/
+/-- Step per-suite latest `(passed, failed)` status:
+    - Overwrites prior runs of the same suite (defeats count inflation & allows TDD red -> green).
+    - Preserves an existing failure (`prevFail > 0`) if re-run with `0 passed, 0 failed` (#47),
+      while allowing a never-failed 0-test filtered suite to stay `(0, 0)` without bricking
+      unrelated green suites (#120). -/
 @[inline] def stepSuiteStatus (m : Std.HashMap String (Nat × Nat)) :
     ActionEvent → Std.HashMap String (Nat × Nat)
-  | .testRun suite passed failed => m.insert suite (if failed == 0 then passed else 0, failed)
+  | .testRun suite passed failed =>
+    if passed == 0 && failed == 0 then
+      match m[suite]? with
+      | some (_, prevFail) =>
+        if prevFail > 0 then m.insert suite (0, prevFail)
+        else m.insert suite (0, 0)
+      | none => m.insert suite (0, 0)
+    else
+      m.insert suite (if failed == 0 then passed else 0, failed)
   | _ => m
 
 def latestSuiteStatus (t : Trace) : Std.HashMap String (Nat × Nat) :=
@@ -382,13 +548,13 @@ def latestSuiteStatus (t : Trace) : Std.HashMap String (Nat × Nat) :=
 def sumSuiteStatusPassed (m : Std.HashMap String (Nat × Nat)) : Nat :=
   m.fold (fun acc _ v => acc + v.1) 0
 
-/-- True iff EVERY test suite recorded in `m` has `latestPassed > 0 && latestFailed == 0`.
-    Defeats zero-test erasure where re-running a failing suite as `0 passed / 0 failed`
-    cleared its earlier failure. -/
+/-- True iff EVERY test suite recorded in `m` has `latestFailed == 0`.
+    Combined with `stepSuiteStatus`, a `0 passed / 0 failed` re-run can never clear a prior
+    failure (#47), while a never-failed 0-test filtered suite never bricks unrelated passing suites (#120). -/
 def allSuitesLatestGreen (m : Std.HashMap String (Nat × Nat)) : Bool :=
   m.keys.all fun k =>
     match m[k]? with
-    | some v => decide (v.1 > 0) && v.2 == 0
+    | some v => v.2 == 0
     | none   => true
 
 def allSuitesPassing (t : Trace) : Bool :=

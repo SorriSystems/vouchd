@@ -64,13 +64,14 @@ structure ProvedEnglishReport where
   deriving Repr, BEq
 
 private def safeField (s : String) : String :=
-  truncateDisplayStr 512 (sanitizeDisplayStr s)
+  if Secrets.hasSecretMarker s then "[REDACTED_SECRET]"
+  else safeTruncateSanitize 512 s
 
 private def safeEventEvidence (e : ActionEvent) : String :=
   if isSecretEvent e then
     "[REDACTED: secret or credential marker detected in execution event]"
   else
-    truncateDisplayStr 512 (sanitizeDisplayStr (renderEvent e))
+    safeTruncateSanitize 512 (renderEvent e)
 
 def renderPolicyOp : PolicyOp → String
   | .assertDirScope d           => s!"Keep all filesystem changes strictly inside `{safeField d}`"
